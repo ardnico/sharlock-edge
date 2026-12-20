@@ -1,0 +1,6 @@
+[
+ {"id":"EDGE-P0-01","title":"現況・既存資産の棚卸し","minutes":[35,50,75],"criteria":["ao3非機密環境概要を記録","個人資産と利用可否・未確認事項を記録"],"priority":1,"category":"design"},
+ {"id":"EDGE-P0-02","title":"最小構成の基本設計","minutes":[45,60,90],"criteria":["責務・データフロー・障害分離を記録","権限境界と非採用案を記録"],"after":["EDGE-P0-01"],"priority":2,"category":"design"},
+ {"id":"EDGE-P0-03","title":"イベント仕様・試験計画","minutes":[45,60,90],"criteria":["イベント仕様と欠損・重複・版管理を定義","合成データと期待結果を定義"],"after":["EDGE-P0-02"],"priority":3,"category":"design"},
+ {"id":"EDGE-P0-04","title":"Phase 0独立受入","minutes":[30,45,75],"criteria":["設計・試験計画を独立照合","5開発日試行の結果と残課題・移行判定を記録"],"after":["EDGE-P0-03"],"priority":4,"category":"verify","goal":true}
+]

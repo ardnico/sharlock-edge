@@ -1,0 +1,22 @@
+# SHERLOCK Edge — Phase 0 starter
+
+個人のLinux環境を観測し、異常の根拠を収集・説明するローカルAI基盤。
+最初の用途はLinux障害調査。将来Wasmプラグイン、Jetson、外部センサーへ拡張する。
+現時点では実装前の計画・設計・管理用の初期ファイル。稼働する監視製品ではない。
+
+## ao3での開始
+1. ZIPを既存リポジトリとは別のディレクトリに展開する。既存ファイルを上書きしない。
+2. `python3 scripts/check_project.py` を実行する（Python 3.11以上を想定、標準ライブラリのみ）。
+3. git init、内容をレビューして初回コミットする。公開リポジトリへのpushは別途判断する。
+4. docs/PHASE-0.md と management/START.md に従い、管理Agentの専用DBを準備し、5開発日の試行とPhase 0を開始する。
+
+既に管理Agentがある場合も、その既存DB・設定やcronには手を加えない。
+配置先・担当・実働枠は実際のao3環境で決める。秘密情報・勤務先の資料等をこのリポジトリに入れない。
+
+## 読む順序
+- AGENTS.md: 開発・検証・承認ルール
+- ROADMAP.md: 全工程と機材ゲート
+- docs/PHASE-0.md: 初期タスク、設計判断、受入条件
+- management/START.md: Personal Manager Agentでの試行手順
+- management/PROMPTS.md: 開発・独立検証・管理Agent用の指示
+- management/phase0-tasks.json: 初期タスク4件（投入前に空き枠を指定）
