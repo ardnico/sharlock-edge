@@ -1,0 +1,419 @@
+{
+  "fixture_version": 1,
+  "type": "synthetic",
+  "cases": [
+    {
+      "id": "OB-01",
+      "title": "CPU差分・guestの二重計上防止",
+      "level": "normal",
+      "input": {
+        "counter_lines": [
+          "cpu 100 0 50 800 5 1 4 0 10 0",
+          "cpu 120 0 55 870 10 1 4 0 15 0"
+        ],
+        "cpu_set": [
+          0,
+          1
+        ],
+        "boot_id": "boot-demo-a"
+      },
+      "expect": {
+        "total_delta_ticks": 100,
+        "non_idle_delta_ticks": 25,
+        "non_idle_bp": 2500,
+        "quality": "usable"
+      }
+    },
+    {
+      "id": "OB-02",
+      "title": "CPU初回の基準化",
+      "level": "boundary",
+      "input": {
+        "counter_lines": [
+          "cpu 100 0 50 800 5 1 4 0 10 0"
+        ],
+        "prior": null
+      },
+      "expect": {
+        "quality": "baseline_required",
+        "non_idle_bp": null,
+        "observed_state": "unknown"
+      }
+    },
+    {
+      "id": "OB-03",
+      "title": "CPUのiowait後退",
+      "level": "error",
+      "input": {
+        "counter_lines": [
+          "cpu 100 0 50 800 5 1 4 0 10 0",
+          "cpu 120 0 55 870 4 1 4 0 15 0"
+        ],
+        "boot_id": "boot-demo-a"
+      },
+      "expect": {
+        "quality": "baseline_required",
+        "non_idle_bp": null,
+        "reason": "counter_regressed"
+      }
+    },
+    {
+      "id": "OB-04",
+      "title": "CPU差分ゼロとCPU集合変更",
+      "level": "boundary",
+      "input": {
+        "variants": [
+          {
+            "counter_lines": [
+              "cpu 100 0 50 800 5 1 4 0 10 0",
+              "cpu 100 0 50 800 5 1 4 0 10 0"
+            ],
+            "cpu_sets": [
+              [
+                0,
+                1
+              ],
+              [
+                0,
+                1
+              ]
+            ]
+          },
+          {
+            "counter_lines": [
+              "cpu 100 0 50 800 5 1 4 0 10 0",
+              "cpu 120 0 55 870 10 1 4 0 15 0"
+            ],
+            "cpu_sets": [
+              [
+                0,
+                1
+              ],
+              [
+                0
+              ]
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "all_variants": {
+          "quality": "baseline_required",
+          "non_idle_bp": null
+        }
+      }
+    },
+    {
+      "id": "OB-05",
+      "title": "メモリのバイト換算",
+      "level": "normal",
+      "input": {
+        "meminfo": "MemTotal: 4096 kB\nMemAvailable: 1024 kB\n"
+      },
+      "expect": {
+        "total_bytes": 4194304,
+        "available_bytes": 1048576,
+        "used_estimate_bytes": 3145728,
+        "quality": "usable"
+      }
+    },
+    {
+      "id": "OB-06",
+      "title": "メモリ必須項目なし",
+      "level": "error",
+      "input": {
+        "meminfo": "MemTotal: 4096 kB\nMemFree: 512 kB\n"
+      },
+      "expect": {
+        "quality": "unknown",
+        "used_estimate_bytes": null,
+        "observed_state": "unknown"
+      }
+    },
+    {
+      "id": "OB-07",
+      "title": "メモリ範囲外またはオーバーフロー",
+      "level": "boundary",
+      "input": {
+        "variants": [
+          [
+            "MemTotal: 1 kB",
+            "MemAvailable: 2 kB"
+          ],
+          [
+            "MemTotal: 9007199254740992 kB",
+            "MemAvailable: 2 kB"
+          ],
+          [
+            "MemTotal: 0 kB",
+            "MemAvailable: 0 kB"
+          ]
+        ]
+      },
+      "expect": {
+        "all_variants": {
+          "quality": "unknown",
+          "used_estimate_bytes": null
+        }
+      }
+    },
+    {
+      "id": "OB-08",
+      "title": "systemdの正常、異常、未ロード",
+      "level": "normal",
+      "input": {
+        "target_id": "example-alpha.service",
+        "properties": [
+          "LoadState",
+          "ActiveState",
+          "SubState"
+        ],
+        "results": [
+          [
+            "loaded",
+            "active",
+            "running"
+          ],
+          [
+            "loaded",
+            "failed",
+            "failed"
+          ],
+          [
+            "not-found",
+            "inactive",
+            "dead"
+          ]
+        ]
+      },
+      "expect": {
+        "observed_states": [
+          "normal",
+          "abnormal",
+          "unknown"
+        ]
+      }
+    },
+    {
+      "id": "OB-09",
+      "title": "systemdプロパティ取得失敗",
+      "level": "error",
+      "input": {
+        "target_id": "example-alpha.service",
+        "exit_code": 1,
+        "last_confirmed_state": "normal",
+        "last_confirmed_age_ms": 1000
+      },
+      "expect": {
+        "acquisition": "read_error",
+        "observed_state": "unknown",
+        "last_confirmed_unchanged": true
+      }
+    },
+    {
+      "id": "TM-01",
+      "title": "鮮度境界の内外",
+      "level": "boundary",
+      "input": {
+        "freshness_limit_ms": 90000,
+        "ages_ms": [
+          89999,
+          90000,
+          90001
+        ],
+        "last_confirmed_state": "normal",
+        "clock_comparable": true
+      },
+      "expect": {
+        "observed_states": [
+          "normal",
+          "normal",
+          "stale"
+        ]
+      }
+    },
+    {
+      "id": "TM-02",
+      "title": "欠測を挟む変化と片側不明",
+      "level": "error",
+      "input": {
+        "known_good": "2027-01-01T00:00:00.000000Z",
+        "first_known_bad": "2027-01-01T00:02:00.000000Z",
+        "missing_cycles": [
+          1,
+          2,
+          3
+        ],
+        "suffix_unbounded": true
+      },
+      "expect": {
+        "event_type": "gap",
+        "bounds": [
+          "2027-01-01T00:00:00.000000Z",
+          "2027-01-01T00:02:00.000000Z"
+        ],
+        "transition_occurred_at": null,
+        "missing_suffix_upper_bound": null
+      }
+    },
+    {
+      "id": "TM-03",
+      "title": "壁時計逆転と別ブート",
+      "level": "error",
+      "input": {
+        "variants": [
+          {
+            "wall": [
+              "2027-01-01T00:01:00.000000Z",
+              "2027-01-01T00:00:50.000000Z"
+            ],
+            "mono_ns": [
+              30000000000,
+              60000000000
+            ],
+            "boot": [
+              "boot-demo-a",
+              "boot-demo-a"
+            ]
+          },
+          {
+            "wall": [
+              "2027-01-01T00:01:00.000000Z",
+              "2027-01-01T00:01:30.000000Z"
+            ],
+            "mono_ns": [
+              30000000000,
+              1000000000
+            ],
+            "boot": [
+              "boot-demo-a",
+              "boot-demo-b"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "utc_cross_range_decision": "unknown",
+        "first_deadline_clock": "monotonic",
+        "second_cross_boot_delta": null,
+        "second_event_type": "discontinuity"
+      }
+    },
+    {
+      "id": "TM-04",
+      "title": "再送、復帰後の再発、異内容の同一キー",
+      "level": "boundary",
+      "input": {
+        "steps": [
+          {
+            "key": "sample-1",
+            "observed_state": "normal"
+          },
+          {
+            "key": "sample-2",
+            "observed_state": "abnormal"
+          },
+          {
+            "key": "sample-2",
+            "observed_state": "abnormal"
+          },
+          {
+            "key": "sample-3",
+            "observed_state": "normal"
+          },
+          {
+            "key": "sample-4",
+            "observed_state": "abnormal"
+          },
+          {
+            "key": "sample-4",
+            "observed_state": "normal"
+          }
+        ]
+      },
+      "expect": {
+        "transition_keys": [
+          "sample-2",
+          "sample-3",
+          "sample-4"
+        ],
+        "duplicate_step": 3,
+        "conflict_step": 6,
+        "last_committed": "sample-4",
+        "last_state": "abnormal"
+      }
+    },
+    {
+      "id": "TM-05",
+      "title": "観測のない根拠は回答保留",
+      "level": "error",
+      "input": {
+        "claim": "合成ユニットの障害仮説",
+        "wanted_observation_id": "g-demo-observation-missing",
+        "matching_persisted_records": []
+      },
+      "expect": {
+        "disposition": "withheld",
+        "observations_mutated": 0
+      }
+    },
+    {
+      "id": "TM-06",
+      "title": "独立稼働状態の有効期限と不在",
+      "level": "boundary",
+      "input": {
+        "snapshot_boot_id": "boot-demo-a",
+        "current_boot_id": "boot-demo-a",
+        "snapshot_size_bytes": 8192,
+        "ages_ms": [
+          60000,
+          60001
+        ],
+        "absent_variant": true,
+        "oversize_variant": 8193,
+        "persisted_query": "readable",
+        "collector_state": "degraded",
+        "restore_generation": "g-demo-1"
+      },
+      "expect": {
+        "collector_states": [
+          "degraded",
+          "unknown"
+        ],
+        "absent_collector_state": "unknown",
+        "oversize_collector_state": "unknown",
+        "history_still_readable": true,
+        "fresh_restore_generation": "g-demo-1"
+      }
+    },
+    {
+      "id": "TM-07",
+      "title": "観測なしの回復イベントを再照合",
+      "level": "boundary",
+      "input": {
+        "restore_generation": "g-demo-1",
+        "source_id": "source-demo",
+        "target_id": "example-alpha.service",
+        "scope_revision": "scope-demo-1",
+        "last_checkpoint_id": "cp-demo-1",
+        "next_checkpoint_id": null,
+        "recovery_kind": "storage_recovered",
+        "same_marker_attempts": 2
+      },
+      "expect": {
+        "trigger_kind": "recovery",
+        "trigger_id": [
+          "g-demo-1",
+          "source-demo",
+          "example-alpha.service",
+          "scope-demo-1",
+          "cp-demo-1",
+          null,
+          "storage_recovered"
+        ],
+        "events_committed": 1,
+        "observation_created": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,226 @@
+{
+  "fixture_version": 1,
+  "type": "synthetic",
+  "cases": [
+    {
+      "id": "SC-01",
+      "title": "30秒周期と1+6+1+2秒の予算",
+      "level": "normal",
+      "input": {
+        "cycle_seconds": 30,
+        "cycle_budget_ms": 10000,
+        "sub_budget_ms": {
+          "cpu_mem": 1000,
+          "external": 6000,
+          "reap": 1000,
+          "storage_and_status": 2000
+        },
+        "first_deadline_mono_ms": 10000
+      },
+      "expect": {
+        "total_sub_budget_ms": 10000,
+        "second_cycle_start_mono_ms": 30000,
+        "max_concurrent_children": 1
+      }
+    },
+    {
+      "id": "SC-02",
+      "title": "16対象の連続タイムアウトと8周期の公平性",
+      "level": "error",
+      "input": {
+        "targets": [
+          "example-unit-01.service",
+          "example-unit-02.service",
+          "example-unit-03.service",
+          "example-unit-04.service",
+          "example-unit-05.service",
+          "example-unit-06.service",
+          "example-unit-07.service",
+          "example-unit-08.service",
+          "example-unit-09.service",
+          "example-unit-10.service",
+          "example-unit-11.service",
+          "example-unit-12.service",
+          "example-unit-13.service",
+          "example-unit-14.service",
+          "example-unit-15.service",
+          "example-unit-16.service"
+        ],
+        "read_ms": 3000,
+        "each_call": "timeout",
+        "completion_at_deadline": false,
+        "cycles": 8,
+        "total_cleanup_ms_per_cycle": 200,
+        "external_budget_ms": 6000
+      },
+      "expect": {
+        "attempt_pairs": [
+          [
+            "example-unit-01.service",
+            "example-unit-02.service"
+          ],
+          [
+            "example-unit-03.service",
+            "example-unit-04.service"
+          ],
+          [
+            "example-unit-05.service",
+            "example-unit-06.service"
+          ],
+          [
+            "example-unit-07.service",
+            "example-unit-08.service"
+          ],
+          [
+            "example-unit-09.service",
+            "example-unit-10.service"
+          ],
+          [
+            "example-unit-11.service",
+            "example-unit-12.service"
+          ],
+          [
+            "example-unit-13.service",
+            "example-unit-14.service"
+          ],
+          [
+            "example-unit-15.service",
+            "example-unit-16.service"
+          ]
+        ],
+        "each_attempt": "timeout",
+        "remaining_targets_in_each_cycle": "not_run_budget",
+        "next_cycle_first": "example-unit-01.service",
+        "per_source_attempt_spacing_seconds": 240,
+        "guaranteed_success_spacing_seconds": null
+      }
+    },
+    {
+      "id": "SC-03",
+      "title": "外部読取りを開始できない対象を繰り越す",
+      "level": "boundary",
+      "input": {
+        "targets": [
+          "example-unit-01.service",
+          "example-unit-02.service",
+          "example-unit-03.service"
+        ],
+        "external_budget_ms": 6000,
+        "first_read_ms": 3001,
+        "first_cancelled_at_ms": 3000,
+        "extra_external_budget_spent_ms": 100
+      },
+      "expect": {
+        "first": "timeout",
+        "second": "not_run_budget",
+        "third": "not_run_budget",
+        "next_cycle_first": "example-unit-02.service"
+      }
+    },
+    {
+      "id": "SC-04",
+      "title": "上限ちょうどの出力と逐次打切り",
+      "level": "boundary",
+      "input": {
+        "variants": [
+          {
+            "stdout_bytes": 65000,
+            "stderr_bytes": 536,
+            "complete": true
+          },
+          {
+            "stdout_bytes": 65000,
+            "stderr_bytes": 537,
+            "complete": true
+          }
+        ],
+        "max_output_bytes": 65536
+      },
+      "expect": {
+        "acquisitions": [
+          "ok",
+          "output_limit"
+        ],
+        "second_max_accumulated_bytes": 65536,
+        "second_child_reaped": true
+      }
+    },
+    {
+      "id": "SC-05",
+      "title": "前周期のOS滞留後に追い掛け実行しない",
+      "level": "error",
+      "input": {
+        "period_ms": 30000,
+        "cycle_started_ms": 0,
+        "previous_cycle_return_ms": 62000,
+        "cause": "synthetic_uninterruptible_wait"
+      },
+      "expect": {
+        "missed_cycle_starts_ms": [
+          30000,
+          60000
+        ],
+        "missed_acquisition": "not_run_overrun",
+        "next_cycle_start_ms": 90000,
+        "max_simultaneous_cycles": 1
+      }
+    },
+    {
+      "id": "SC-06",
+      "title": "子の回収期限超過",
+      "level": "error",
+      "input": {
+        "read_ms": 3000,
+        "child_reap_budget_ms": 1000,
+        "child_reaped": false,
+        "other_allowed_targets": 3
+      },
+      "expect": {
+        "collector_state": "degraded",
+        "subsequent_children_started": 0,
+        "hard_realtime_guarantee": false
+      }
+    },
+    {
+      "id": "SC-07",
+      "title": "上限を超える17対象は設定拒否",
+      "level": "boundary",
+      "input": {
+        "allowed_systemd_targets": 17,
+        "configured_max": 16
+      },
+      "expect": {
+        "result": "invalid_input",
+        "commands_started": 0
+      }
+    },
+    {
+      "id": "SC-08",
+      "title": "前半にCPUとメモリ、journalも同じ外部枠",
+      "level": "normal",
+      "input": {
+        "cpu_mem_ms": 800,
+        "external_cycle": [
+          {
+            "target": "example-alpha.service",
+            "ms": 1500
+          },
+          {
+            "target": "journal-demo-stream",
+            "ms": 1600
+          },
+          {
+            "target": "example-beta.service",
+            "milliseconds_required_for_admission": 3000
+          }
+        ],
+        "external_budget_ms": 6000
+      },
+      "expect": {
+        "third_acquisition": "not_run_budget",
+        "next_cycle_first": "example-beta.service",
+        "external_budget_expands": false
+      }
+    }
+  ]
+}

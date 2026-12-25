@@ -1,0 +1,250 @@
+{
+  "fixture_version": 1,
+  "type": "synthetic",
+  "cases": [
+    {
+      "id": "JR-01",
+      "title": "別表現のカーソルでもライブラリが同一行と判定",
+      "level": "normal",
+      "input": {
+        "checkpoint_id": "cp1",
+        "anchor_cursor": "opaque-demo-anchor-one",
+        "resolved_printed_cursor": "opaque-demo-anchor-two",
+        "test_cursor_rc": 1,
+        "rows": [
+          {
+            "cursor": "opaque-demo-next",
+            "boot_id": "boot-demo-a",
+            "unit": "example-alpha.service",
+            "priority": 4,
+            "observed_at": "2027-01-01T00:00:02.000000Z",
+            "message_id": null
+          }
+        ]
+      },
+      "expect": {
+        "anchor_matches": true,
+        "anchor_inserted": false,
+        "new_rows": 1,
+        "advance_to": "opaque-demo-next"
+      }
+    },
+    {
+      "id": "JR-02",
+      "title": "カーソル消失と末尾再基準化",
+      "level": "error",
+      "input": {
+        "checkpoint_id": "cp1",
+        "test_cursor_rc": 0,
+        "tail_cursor": "opaque-demo-tail",
+        "latest_confirmed_at": "2027-01-01T00:00:01.000000Z",
+        "boot_changed": false
+      },
+      "expect": {
+        "continuity": "gap",
+        "exact_loss_time": null,
+        "new_generation": true,
+        "tail_is_observation": false,
+        "cursor": "opaque-demo-tail"
+      }
+    },
+    {
+      "id": "JR-03",
+      "title": "負値は取得失敗であり消失とは別",
+      "level": "error",
+      "input": {
+        "checkpoint_id": "cp1",
+        "test_cursor_rc": -13,
+        "synthetic_reason": "permission_denied"
+      },
+      "expect": {
+        "continuity": "unknown",
+        "acquisition": "permission_denied",
+        "checkpoint_id": "cp1",
+        "new_generation": false
+      }
+    },
+    {
+      "id": "JR-04",
+      "title": "32件の上限と33件目の次回読取り",
+      "level": "boundary",
+      "input": {
+        "anchor_match": true,
+        "complete_entries": 33,
+        "max_new_records": 32,
+        "bytes_limit_reached": false
+      },
+      "expect": {
+        "max_committed_entries": 32,
+        "checkpoint_after_entry": 32,
+        "resume_at_entry": 33
+      }
+    },
+    {
+      "id": "JR-05",
+      "title": "64 KiBの途中行を除外",
+      "level": "boundary",
+      "input": {
+        "anchor_match": true,
+        "last_complete_entry": 3,
+        "bytes_used_through_entry3": 65400,
+        "next_complete_entry_bytes": 256,
+        "stream_bytes_limit": 65536
+      },
+      "expect": {
+        "acquisition": "output_limit",
+        "quality": "partial",
+        "checkpoint_after_entry": 3,
+        "entry4_inserted": false
+      }
+    },
+    {
+      "id": "JR-06",
+      "title": "同じバッチ再送と旧チェックポイント",
+      "level": "error",
+      "input": {
+        "committed": [
+          {
+            "id": "batch-demo-a",
+            "prior": "cp1",
+            "next": "cp2",
+            "same_content": true
+          }
+        ],
+        "incoming": [
+          {
+            "id": "batch-demo-a",
+            "prior": "cp1",
+            "next": "cp2",
+            "same_content": true
+          },
+          {
+            "id": "batch-demo-b",
+            "prior": "cp1",
+            "next": "cp3",
+            "same_content": true
+          }
+        ]
+      },
+      "expect": {
+        "first": "already_committed",
+        "second": "stale_checkpoint",
+        "new_rows": 0,
+        "checkpoint_id": "cp2"
+      }
+    },
+    {
+      "id": "JR-07",
+      "title": "新しい起動または復元世代で既定は遡及なし",
+      "level": "boundary",
+      "input": {
+        "variants": [
+          "boot_changed",
+          "restored"
+        ],
+        "tail_cursor": "opaque-demo-tail",
+        "old_checkpoint": "cp1"
+      },
+      "expect": {
+        "all_variants": {
+          "new_generation": true,
+          "tail_is_observation": false,
+          "retroactive_rows": 0
+        },
+        "old_checkpoint_reused": false
+      }
+    },
+    {
+      "id": "JR-08",
+      "title": "実行中に入力が途絶し新基準が空",
+      "level": "error",
+      "input": {
+        "normal_scan": true,
+        "anchor_available": false,
+        "available_entries_after_scope_filter": 0
+      },
+      "expect": {
+        "continuity": "unknown",
+        "state": "unknown",
+        "new_checkpoint": null,
+        "records_saved": 0
+      }
+    },
+    {
+      "id": "JR-09",
+      "title": "初回15分境界と許可ユニットフィルター",
+      "level": "boundary",
+      "input": {
+        "current_boot": "boot-demo-a",
+        "now_utc": "2027-01-01T00:20:00.000000Z",
+        "configured_unit": "example-alpha.service",
+        "entries": [
+          {
+            "id": "old",
+            "age_s": 901,
+            "boot": "boot-demo-a",
+            "unit": "example-alpha.service"
+          },
+          {
+            "id": "boundary",
+            "age_s": 900,
+            "boot": "boot-demo-a",
+            "unit": "example-alpha.service"
+          },
+          {
+            "id": "prior-boot",
+            "age_s": 20,
+            "boot": "boot-demo-b",
+            "unit": "example-alpha.service"
+          },
+          {
+            "id": "other-unit",
+            "age_s": 20,
+            "boot": "boot-demo-a",
+            "unit": "example-unlisted.service"
+          }
+        ]
+      },
+      "expect": {
+        "selected": [
+          "boundary"
+        ],
+        "discarded": [
+          "old",
+          "prior-boot",
+          "other-unit"
+        ]
+      }
+    },
+    {
+      "id": "JR-10",
+      "title": "進まない行と正常な空バッチを区別",
+      "level": "boundary",
+      "input": {
+        "stream": "stream-demo",
+        "checkpoint_id": "cp1",
+        "scan_steps": [
+          "new_row_over_limit",
+          "new_row_over_limit",
+          "no_new_rows",
+          "new_row_over_limit",
+          "new_row_over_limit",
+          "new_row_over_limit"
+        ]
+      },
+      "expect": {
+        "stall_counts": [
+          1,
+          2,
+          0,
+          1,
+          2,
+          3
+        ],
+        "suspend_after_attempt": 6,
+        "checkpoint_id": "cp1",
+        "rows_committed": 0
+      }
+    }
+  ]
+}

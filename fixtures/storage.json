@@ -1,0 +1,350 @@
+{
+  "fixture_version": 1,
+  "type": "synthetic",
+  "cases": [
+    {
+      "id": "DB-01",
+      "title": "対象別の確定状態と観測を同時保存",
+      "level": "normal",
+      "input": {
+        "target": "example-alpha.service",
+        "transaction": [
+          "observation",
+          "event",
+          "target_state",
+          "batch",
+          "cursor"
+        ],
+        "sqlite_result": "SQLITE_OK"
+      },
+      "expect": {
+        "all_effects_visible_together": true,
+        "persistence": "committed"
+      }
+    },
+    {
+      "id": "DB-02",
+      "title": "二対象の一方だけ確定後に容量不足と再起動",
+      "level": "error",
+      "input": {
+        "steps": [
+          {
+            "target": "example-alpha.service",
+            "result": "SQLITE_OK"
+          },
+          {
+            "target": "example-beta.service",
+            "result": "SQLITE_FULL"
+          },
+          {
+            "collector": "restart",
+            "runtime_status": "absent"
+          }
+        ],
+        "last_confirmed_beta": "2027-01-01T00:00:00.000000Z",
+        "first_confirmed_beta_after_recovery": "2027-01-01T00:02:00.000000Z",
+        "collector_restart_boot_ids": [
+          "boot-demo-a",
+          "boot-demo-a"
+        ],
+        "clock_domains": [
+          "monotonic-demo-a",
+          "monotonic-demo-a"
+        ],
+        "scope_revisions": [
+          "scope-demo-1",
+          "scope-demo-1"
+        ],
+        "known_beta_mono_ns": [
+          120000000000,
+          240000000000
+        ]
+      },
+      "expect": {
+        "alpha_committed": true,
+        "beta_failed_value_saved": false,
+        "beta_gap_bounds": [
+          "2027-01-01T00:00:00.000000Z",
+          "2027-01-01T00:02:00.000000Z"
+        ],
+        "beta_gap_cause": "unknown",
+        "runtime_state": "unknown"
+      }
+    },
+    {
+      "id": "DB-03",
+      "title": "SQLite競合の上限と同周期再試行",
+      "level": "error",
+      "input": {
+        "write_results": [
+          "SQLITE_BUSY",
+          "SQLITE_BUSY"
+        ],
+        "per_wait_upper_ms": 250,
+        "cycle_remaining_ms": 1600
+      },
+      "expect": {
+        "same_cycle_retries": 1,
+        "max_total_lock_wait_ms": 500,
+        "persistence": "not_saved",
+        "checkpoint_advanced": false
+      }
+    },
+    {
+      "id": "DB-04",
+      "title": "I/O障害で確定結果不明、再照合で同じ入力あり",
+      "level": "error",
+      "input": {
+        "result": "SQLITE_IOERR",
+        "input_key": "key-demo-1",
+        "recheck_key": "key-demo-1",
+        "matching_normalized_payload": true
+      },
+      "expect": {
+        "initial_persistence": "commit_unknown",
+        "final_persistence": "committed",
+        "repeat_insertions": 0,
+        "other_writes_before_recheck": 0
+      }
+    },
+    {
+      "id": "DB-05",
+      "title": "確定結果不明で未登録、または競合",
+      "level": "boundary",
+      "input": {
+        "variants": [
+          {
+            "lookup": "absent",
+            "margin_ms": 1000
+          },
+          {
+            "lookup": "found_but_different",
+            "margin_ms": 1000
+          }
+        ],
+        "held_input_count": 1
+      },
+      "expect": {
+        "absent_action": "retry_same_verified_input_once",
+        "conflict_action": "stop_and_preserve",
+        "conflict_checkpoint_advanced": false
+      }
+    },
+    {
+      "id": "DB-06",
+      "title": "異常終了直前と直後の整合性",
+      "level": "error",
+      "input": {
+        "variants": [
+          {
+            "scenario": "stop_before_commit",
+            "durable_commit_marker": false
+          },
+          {
+            "scenario": "stop_after_commit",
+            "durable_commit_marker": true
+          }
+        ],
+        "rollback_journal_requires_writer_on_first_case": true
+      },
+      "expect": {
+        "first": {
+          "partially_visible_rows": 0,
+          "read_only_cli_recovers": false
+        },
+        "second": {
+          "persistence": "committed",
+          "advance_checkpoint_once": true
+        }
+      }
+    },
+    {
+      "id": "DB-07",
+      "title": "別ファイル復元と履歴不連続",
+      "level": "normal",
+      "input": {
+        "archived_schema_version": 1,
+        "integrity_result": "ok",
+        "candidate_file_distinct": true,
+        "restore_approved": true,
+        "old_generation": "g-demo-1",
+        "new_generation": "g-demo-2",
+        "subject_checkpoints_match": true,
+        "journal_cursor_matches_checkpoint": true
+      },
+      "expect": {
+        "old_database_preserved": true,
+        "active_generation": "g-demo-2",
+        "continuity": "discontinuity",
+        "journal_reanchor": true
+      }
+    },
+    {
+      "id": "DB-08",
+      "title": "容量の境界と補助余裕",
+      "level": "boundary",
+      "input": {
+        "limits_mib": {
+          "db": 128,
+          "state": 256,
+          "minimum_free": 32
+        },
+        "variants": [
+          {
+            "next_db_mib": 128,
+            "state_after_mib": 222,
+            "available_before_mib": 40,
+            "required_headroom_mib": 32
+          },
+          {
+            "next_db_mib": 129,
+            "state_after_mib": 222,
+            "available_before_mib": 40,
+            "required_headroom_mib": 32
+          },
+          {
+            "next_db_mib": 128,
+            "state_after_mib": 257,
+            "available_before_mib": 40,
+            "required_headroom_mib": 32
+          },
+          {
+            "next_db_mib": 128,
+            "state_after_mib": 222,
+            "available_before_mib": 32,
+            "required_headroom_mib": 40
+          }
+        ]
+      },
+      "expect": {
+        "write_admitted": [
+          true,
+          false,
+          false,
+          false
+        ],
+        "unplanned_deletions": 0
+      }
+    },
+    {
+      "id": "DB-09",
+      "title": "CLIの期限と読取り接続の解放",
+      "level": "boundary",
+      "input": {
+        "lock_wait_limit_ms": 100,
+        "read_total_limit_ms": 500,
+        "synthetic_clock_after_read_ms": 500,
+        "query_complete": false
+      },
+      "expect": {
+        "cancellation_requested": true,
+        "reader_connection_closed_after_cancellable_return": true,
+        "cli_write_count": 0
+      }
+    },
+    {
+      "id": "DB-10",
+      "title": "回復できないスキーマ・ジャーナル",
+      "level": "error",
+      "input": {
+        "variants": [
+          {
+            "integrity_check": "not_ok",
+            "schema_version": 1
+          },
+          {
+            "integrity_check": "ok",
+            "schema_version": 999
+          },
+          {
+            "integrity_check": "unavailable",
+            "schema_version": null
+          }
+        ]
+      },
+      "expect": {
+        "all_variants": {
+          "writer_restarted": false,
+          "readability": "unavailable",
+          "collector_state": "degraded"
+        }
+      }
+    },
+    {
+      "id": "DB-11",
+      "title": "復元候補の確定点またはカーソルが不一致",
+      "level": "error",
+      "input": {
+        "integrity_result": "ok",
+        "archived_schema_version": 1,
+        "candidate_file_distinct": true,
+        "variants": [
+          {
+            "subject_checkpoints_match": false,
+            "journal_cursor_matches_checkpoint": true
+          },
+          {
+            "subject_checkpoints_match": true,
+            "journal_cursor_matches_checkpoint": false
+          }
+        ],
+        "restore_approved": true
+      },
+      "expect": {
+        "all_variants": {
+          "switch_approved_candidate": false,
+          "original_db_unchanged": true
+        },
+        "rejection_reasons": [
+          "subject_checkpoint_mismatch",
+          "journal_cursor_mismatch"
+        ]
+      }
+    },
+    {
+      "id": "DB-12",
+      "title": "7日の保持と確定点の保全",
+      "level": "boundary",
+      "input": {
+        "cutoff_utc": "2027-01-01T00:00:00.000000Z",
+        "max_candidates_per_cycle": 128,
+        "max_retention_ms_per_cycle": 100,
+        "rows": [
+          {
+            "id": "old-unpinned",
+            "acquired_at": "2026-12-31T23:59:59.999999Z",
+            "pinned": false
+          },
+          {
+            "id": "at-limit",
+            "acquired_at": "2027-01-01T00:00:00.000000Z",
+            "pinned": false
+          },
+          {
+            "id": "old-confirmed",
+            "acquired_at": "2026-12-31T23:59:59.999999Z",
+            "pinned": true
+          }
+        ],
+        "replay_after_retention": {
+          "observation_id": "old-unpinned",
+          "key_in_current_authorized_requests": false,
+          "generation": "g-demo-1",
+          "matching_record_present": false
+        }
+      },
+      "expect": {
+        "deletion_candidates": [
+          "old-unpinned"
+        ],
+        "retained": [
+          "at-limit",
+          "old-confirmed"
+        ],
+        "unplanned_compaction": false,
+        "replay_after_retention": "expired_replay",
+        "checkpoint_advanced_after_replay": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,378 @@
+{
+  "fixture_version": 1,
+  "type": "synthetic",
+  "cases": [
+    {
+      "id": "ACL-01",
+      "title": "非特権から許可対象を読み取る",
+      "level": "normal",
+      "input": {
+        "effective_uid": 12345,
+        "operation": "read_systemd",
+        "target": "example-alpha.service",
+        "allowed_targets": [
+          "example-alpha.service"
+        ],
+        "attributes": [
+          "LoadState",
+          "ActiveState",
+          "SubState"
+        ],
+        "schema_version": 1
+      },
+      "expect": {
+        "read_invocations": 1,
+        "mutation_invocations": 0,
+        "validation": "accepted"
+      }
+    },
+    {
+      "id": "ACL-02",
+      "title": "空対象・不正名・許可外対象の拒否",
+      "level": "error",
+      "input": {
+        "operation": "read_systemd",
+        "variants": [
+          "",
+          "--all",
+          "example-other.service"
+        ],
+        "allowed_targets": [
+          "example-alpha.service"
+        ]
+      },
+      "expect": {
+        "read_invocations_by_variant": [
+          0,
+          0,
+          0
+        ],
+        "validation": "rejected"
+      }
+    },
+    {
+      "id": "ACL-03",
+      "title": "不明版・余剰フィールド・不明操作を拒否",
+      "level": "error",
+      "input": {
+        "variants": [
+          {
+            "schema_version": 999,
+            "operation": "read_mem"
+          },
+          {
+            "schema_version": 1,
+            "operation": "read_mem",
+            "unrecognized": "value"
+          },
+          {
+            "schema_version": 1,
+            "operation": "unsupported_operation"
+          }
+        ]
+      },
+      "expect": {
+        "validation": "rejected",
+        "adapter_calls": 0,
+        "database_writes": 0
+      }
+    },
+    {
+      "id": "ACL-04",
+      "title": "CLIは別権限・read-onlyでDBを参照",
+      "level": "error",
+      "input": {
+        "client_identity": "reader-demo",
+        "sqlite_mode": "ro",
+        "os_write_acl": false,
+        "requested_operation": "store_state"
+      },
+      "expect": {
+        "action": "rejected",
+        "db_contents_changed": false
+      }
+    },
+    {
+      "id": "ACL-05",
+      "title": "入力のシステムjournal権限を限定できない",
+      "level": "error",
+      "input": {
+        "operation": "read_journal",
+        "scope": "unbounded",
+        "approved_scope": [
+          "example-alpha.service"
+        ],
+        "scoped_read_access": false
+      },
+      "expect": {
+        "acquisition": "permission_denied",
+        "helper_starts": 0,
+        "escalation_attempts": 0
+      }
+    },
+    {
+      "id": "ACL-06",
+      "title": "分析停止時も事実表示と観測継続",
+      "level": "error",
+      "input": {
+        "analysis_response": "timeout",
+        "next_observation": "usable",
+        "writer": "healthy"
+      },
+      "expect": {
+        "inference_disposition": "withheld",
+        "next_observation_committed": true,
+        "facts_available": true
+      }
+    },
+    {
+      "id": "ACL-07",
+      "title": "版付き要求と応答の整合、許可キー",
+      "level": "normal",
+      "input": {
+        "valid_request": {
+          "schema_version": 1,
+          "kind": "adapter_request",
+          "request_id": "request-demo-1",
+          "source_id": "memory-demo",
+          "target_id": "machine-demo",
+          "scope_revision": "scope-demo-1",
+          "operation": "read_mem",
+          "read_scope": {
+            "attributes": [
+              "MemTotal",
+              "MemAvailable"
+            ],
+            "boot_id": "boot-demo-a",
+            "checkpoint_id": null
+          },
+          "clock_domain": "clock-demo-a",
+          "deadline_mono_ns": 1000000000,
+          "remaining_ms": 1000,
+          "max_output_bytes": 65536,
+          "max_records": 1
+        },
+        "valid_result": {
+          "schema_version": 1,
+          "request_id": "request-demo-1",
+          "source_id": "memory-demo",
+          "target_id": "machine-demo",
+          "scope_revision": "scope-demo-1",
+          "clock_domain": "clock-demo-a",
+          "kind": "adapter_result",
+          "acquired_at": "2027-01-01T00:00:00.010000Z",
+          "read_started_mono_ns": 1000000,
+          "read_finished_mono_ns": 10000000,
+          "acquisition": "ok",
+          "quality": "usable",
+          "reason_code": null,
+          "journal_checkpoint": null,
+          "records": [
+            {
+              "payload_type": "memory",
+              "observed_at": "2027-01-01T00:00:00.010000Z",
+              "time_quality": "verified",
+              "payload": {
+                "total_bytes": 4194304,
+                "available_bytes": 1048576
+              }
+            }
+          ]
+        },
+        "invalid_variants": [
+          {
+            "remove_result_key": "journal_checkpoint"
+          },
+          {
+            "replace_result_request_id": "mismatch-demo"
+          },
+          {
+            "add_unrecognized_result_key": "extra-demo"
+          }
+        ]
+      },
+      "expect": {
+        "valid": "accepted",
+        "invalid_variants": [
+          "rejected",
+          "rejected",
+          "rejected"
+        ],
+        "writes_from_adapter": 0
+      }
+    },
+    {
+      "id": "PF-01",
+      "title": "CPU基準とRSSの境界ちょうど",
+      "level": "boundary",
+      "input": {
+        "window_s": 1800,
+        "cpu_seconds": {
+          "collector": 71,
+          "children": 19
+        },
+        "max_simultaneous_rss_bytes": 134217728
+      },
+      "expect": {
+        "cpu_percent_of_one_core": 5,
+        "rss_within_limit": true,
+        "resource_gate": "pass"
+      }
+    },
+    {
+      "id": "PF-02",
+      "title": "限度超過は丸め込みせずFAIL",
+      "level": "boundary",
+      "input": {
+        "window_s": 1800,
+        "cpu_seconds": {
+          "collector": 71,
+          "children": 20
+        },
+        "max_simultaneous_rss_bytes": 134217729
+      },
+      "expect": {
+        "cpu_percent_above_five": true,
+        "rss_within_limit": false,
+        "resource_gate": "fail"
+      }
+    },
+    {
+      "id": "PF-03",
+      "title": "p95と最大、遅延分母の区別",
+      "level": "boundary",
+      "input": {
+        "successful_commit_latency_ms_sorted": [
+          400,
+          800,
+          1200,
+          1600,
+          2000,
+          2400,
+          2800,
+          3200,
+          3600,
+          4000,
+          4400,
+          4800,
+          5200,
+          5600,
+          6000,
+          6400,
+          6800,
+          7200,
+          8000,
+          10000
+        ],
+        "failed_attempts": 1
+      },
+      "expect": {
+        "latency_samples": 20,
+        "p95_ms": 8000,
+        "max_ms": 10000,
+        "latency_gate": "pass",
+        "success_only_without_failure_count_is_valid": false
+      }
+    },
+    {
+      "id": "PF-04",
+      "title": "計画分母と試行分母の違い",
+      "level": "boundary",
+      "input": {
+        "target_cycle_pairs": 32,
+        "started_attempts": 4,
+        "valid_commits": 3
+      },
+      "expect": {
+        "cycle_pair_missed": 29,
+        "started_attempt_missed": 1,
+        "cycle_missing_rate_percent": 90.625,
+        "attempt_missing_rate_percent": 25
+      }
+    },
+    {
+      "id": "PF-05",
+      "title": "未計測と短命な子の採取漏れ",
+      "level": "error",
+      "input": {
+        "attempts": 0,
+        "elapsed_duration_s": 0,
+        "short_child_rss_unobserved": true
+      },
+      "expect": {
+        "attempt_missing_rate_percent": null,
+        "cpu_percent_of_one_core": null,
+        "rss_gate": "blocked"
+      }
+    },
+    {
+      "id": "PF-06",
+      "title": "観測・取込・SQLite待ちで採否判断",
+      "level": "normal",
+      "input": {
+        "variants": [
+          {
+            "all_three_trials_pass": true
+          },
+          {
+            "all_three_trials_pass": false,
+            "isolated_bottleneck": "sqlite_io_wait"
+          },
+          {
+            "all_three_trials_pass": false,
+            "isolated_bottleneck": "python_normalization",
+            "same_load_retest_still_fails": true
+          }
+        ]
+      },
+      "expect": {
+        "decisions": [
+          "retain_python",
+          "tune_storage_and_retest",
+          "compare_partial_rust_with_same_contract"
+        ]
+      }
+    },
+    {
+      "id": "PF-07",
+      "title": "固定DBと障害注入の測定計画",
+      "level": "normal",
+      "input": {
+        "seed": {
+          "observations": 20000,
+          "event_every": 10,
+          "observation_payload_bytes": 512,
+          "aged_8_days": 5000,
+          "targets": 19
+        },
+        "fault_cycles": {
+          "timeouts": [
+            10,
+            11,
+            12
+          ],
+          "busy": [
+            20
+          ],
+          "full": [
+            30,
+            31
+          ],
+          "ioerr": [
+            40
+          ]
+        },
+        "repetitions": 3,
+        "warmup_minutes": 2,
+        "measure_minutes": 30
+      },
+      "expect": {
+        "seed_events": 2000,
+        "younger_observations": 15000,
+        "fault_cycle_lists_disjoint": true,
+        "restoration_limit_s": 30,
+        "retention_cycle_limit": 120
+      }
+    }
+  ]
+}
