@@ -8,7 +8,7 @@
 1. ZIPを既存リポジトリとは別のディレクトリに展開する。既存ファイルを上書きしない。
 2. `python3 scripts/check_project.py` を実行する（Python 3.11以上を想定、標準ライブラリのみ）。
 3. git init、内容をレビューして初回コミットする。公開リポジトリへのpushは別途判断する。
-4. docs/PHASE-0.md と management/START.md に従い、管理Agentの専用DBを準備し、5開発日の試行とPhase 0を開始する。
+4. [Phase 0の定義](docs/PHASE-0.md) に従って技術計画を準備する。管理Agentの [手動試行](management/START.md) は別の評価として扱い、Phase 1の実開発と並行して5開発日分の実績を記録する。
 
 既に管理Agentがある場合も、その既存DB・設定やcronには手を加えない。
 配置先・担当・実働枠は実際のao3環境で決める。秘密情報・勤務先の資料等をこのリポジトリに入れない。

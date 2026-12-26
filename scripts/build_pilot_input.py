@@ -39,14 +39,9 @@ def build(availability, tasks):
         if len(m)!=3 or sorted(m)!=m or min(m)<=0:
             raise ValueError("invalid estimates")
         known.add(t["id"])
-    # final review is eligible no earlier than the fifth scheduled development date;
-    # owner must still confirm the actual five-day pilot has happened.
-    dates=sorted({a.date() for a,_ in windows})
-    if len(dates)<5:
-        raise ValueError("provide five planned development days")
-    fifth=min(a for a,_ in windows if a.date()==dates[4])
+    # The technical plan uses owner-approved availability. The separate pilot
+    # counts days from actual records and does not set a task's release date.
     tasks=[dict(t) for t in tasks]
-    tasks[-1]["release"]=fifth.isoformat(timespec="minutes")
     return {**availability,"tasks":tasks}
 def main():
     ap=argparse.ArgumentParser()
