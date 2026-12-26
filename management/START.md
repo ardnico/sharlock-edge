@@ -2,7 +2,7 @@
 
 基準: v0.5.2 独立受入（2026-12-20）、commit ace1fdabeddc880aa8ab59bad387f563a5c850cbfef2de26463b5e08dfb04139。
 113件中PASS 110、FAIL 0、BLOCKED 3。対話試行は条件付きGO、正式定期通知は受信側の追加検証が必要。
-この版は当時ローカルコミットで、GitHub mainはv0.5.1だった。ao3の実際の専用チェックアウトを用いる。
+この版は当時ローカルコミットで、GitHub mainはv0.5.1だった。開発環境の専用チェックアウトを用いる。
 このZIPには管理Agent本体を同梱しない。以前の試行手順 pilot.md を優先する。
 
 ## 1. 配置と初期確認
@@ -42,7 +42,7 @@ python3 -m manager --db "$STATE/manager.sqlite3" import "$STATE/phase0-input.jso
 python3 -m manager --db "$STATE/manager.sqlite3" status
 python3 -m manager --db "$STATE/manager.sqlite3" plan
 ```
-入力形式とCLIは確認したv0.5.1の公開mainのREADME・運用ガイドに基づく。v0.5.2受入報告は互換マーカー維持を記載しているが、このZIPと実版の結合試験はao3で実施する。
+入力形式とCLIは確認したv0.5.1の公開mainのREADME・運用ガイドに基づく。v0.5.2受入報告は互換マーカー維持を記載しているが、このZIPと実版の結合試験は対象の開発環境で実施する。
 計画案は人が確認して承認。自動承認・勝手なrevision更新は禁止。
 
 既存の専用DBを継続する場合は、旧入力、確定計画、実績、試行記録、変更理由を保全する。改訂入力は最新の既存入力を基に技術04の条件を更新し、試行日程由来のreleaseを取り除く。既存のタスクID、当初の基準、承認済み枠、完了根拠を引き継ぐ。登録前にDBのバックアップを別ファイルへ復元し、当該コピーで現行revisionを指定して改訂入力を検証する。専用DBへは改訂入力の承認後に登録し、登録後も別ファイルへの復元と整合性、status・historyを照合する。新計画案の保存と確定を区別する。
@@ -57,4 +57,4 @@ python3 -m manager --db "$STATE/manager.sqlite3" plan
 - cron/外部通知は開始しない。空行、破損行隔離、後続処理、元ID重複排除、report_withheld、出力障害、切り戻しを合成データで検証し承認してから導入する。
 
 ## 停止条件
-予定外の台帳更新、完了根拠欠落、参照誤公開、DBエラー、ao3本番サービスへの影響があれば停止・保全。最後の確認済みバックアップを別ファイルに復元し integrity_check と status/history を確認する。公開可否は自由記述にも適用。
+予定外の台帳更新、完了根拠欠落、参照誤公開、DBエラー、本番サービスへの影響があれば停止・保全。最後の確認済みバックアップを別ファイルに復元し integrity_check と status/history を確認する。公開可否は自由記述にも適用。
