@@ -22,7 +22,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 UNIT = "example-alpha.service"
 PROPS = b"LoadState=loaded\nActiveState=active\nSubState=running\n"
 SUPPORTED = {
-    *(f"OB-{i:02d}" for i in range(1, 10)), "TM-01", "SC-04", "SC-07",
+    *(f"OB-{i:02d}" for i in range(1, 10)), "TM-01", *(f"SC-{i:02d}" for i in range(1, 8)),
     "ACL-01", "ACL-02", "ACL-03", "ACL-07",
 }
 DEFERRED = {
@@ -241,6 +241,9 @@ def run(case, data):
                           comparable=data["clock_comparable"], latest_ok=True)
             for age in data["ages_ms"]
         ])
+    if case in {"SC-01", "SC-02", "SC-03", "SC-05", "SC-06"}:
+        from .test_cycle import schedule_case
+        return schedule_case(case, data)
     if case == "SC-04":
         return external(data)
     if case == "SC-07":
