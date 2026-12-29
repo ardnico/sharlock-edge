@@ -78,6 +78,8 @@ class LinuxReader:
     def __init__(self):
         self.pending = None
         self.accumulated = 0
+        self.reap_budget_ns = 1_000_000_000
+        self.reap_spent_ns = 0
 
     def ready(self):
         if self.pending is not None and self.pending.poll() is not None:
@@ -108,6 +110,7 @@ class LinuxReader:
         )
         self.pending = child
         output = bytearray()
+        read_ok = False
         try:
             with selectors.DefaultSelector() as pipes:
                 for stream in (child.stdout, child.stderr):
@@ -128,16 +131,23 @@ class LinuxReader:
                             output.extend(block)
             if child.wait(timeout=_remaining(deadline)) != 0:
                 raise Rejected("read_error")
+            read_ok = True
             return bytes(output)
         except subprocess.TimeoutExpired:
             raise TimeoutError from None
         finally:
-            child.stdout.close()
-            child.stderr.close()
-            if child.poll() is None:
-                child.kill()
-                try:
-                    child.wait(timeout=1)
-                except subprocess.TimeoutExpired:
-                    pass  # Retain the handle. No further child until ready().
-            self.ready()
+            cleanup_started = time.monotonic_ns()
+            try:
+                child.stdout.close()
+                child.stderr.close()
+                if child.poll() is None:
+                    child.kill()
+                    wait_ns = self.reap_budget_ns - (time.monotonic_ns() - cleanup_started)
+                    if wait_ns > 0:
+                        try:
+                            child.wait(timeout=wait_ns / 1e9)
+                        except subprocess.TimeoutExpired:
+                            pass  # Keep the handle and block the next child.
+            finally:
+                self.ready()
+                self.reap_spent_ns = 0 if read_ok else time.monotonic_ns() - cleanup_started
