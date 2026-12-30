@@ -53,6 +53,7 @@ class Batch:
     reap_ns: int = 0
     collector_state: str = "running"
     storage: str = "not_run"
+    persistence: tuple = ()
 
 
 class AdapterInput:
@@ -75,7 +76,9 @@ class AdapterInput:
 
 
 class Scheduler:
-    def __init__(self, targets, start_ns, source, clock=monotonic_ns, store=None):
+    def __init__(self, targets, start_ns, source, clock=monotonic_ns, store=None,
+                 on_missed=None, recovery_pending=None, recover=None):
+        require(recover is None or (recovery_pending is not None and store is not None))
         self.targets = tuple(targets)
         self.local = tuple(t for t in self.targets if t.scope.operation != "read_systemd")
         self.external = tuple(t for t in self.targets if t.scope.operation == "read_systemd")
@@ -87,6 +90,9 @@ class Scheduler:
         self.source = source
         self.now = clock
         self.store = store
+        self.on_missed = on_missed
+        self.recovery_pending = recovery_pending
+        self.recover = recover
         self.cursor = 0
         self.attempts = {}
         self.successes = {}
@@ -106,6 +112,21 @@ class Scheduler:
         planned = self.next_ns
         if now < planned:
             return None
+        pending = self.recovery_pending is not None and self.recovery_pending()
+        if self.recover is not None and pending:
+            # Recovery owns the scheduler lock. No ordinary read or store
+            # deadline covers the integrity scan. Fold crossed starts once.
+            deadline = self.recover()
+            finish = self.now()
+            slots = max(1, (finish - planned + PERIOD - 1) // PERIOD)
+            self.next_ns += slots * PERIOD
+            report = Batch(planned, [Outcome(t, "not_run_budget", "storage_recovery")
+                                     for t in self.targets],
+                           range(planned, self.next_ns, PERIOD), deadline,
+                           collector_state="degraded")
+            report.storage = self.store(report, finish + STORE)
+            self._last_finish_ns = self.now()
+            return report
         # A boundary crossed while the previous cycle was still running is
         # missed even if its own ten-second window has not expired.
         busy_slots = max(0, (self._last_finish_ns - planned + PERIOD - 1) // PERIOD)
@@ -113,37 +134,47 @@ class Scheduler:
         missed_slots = max(busy_slots, expired_slots)
         if missed_slots:
             self.next_ns += missed_slots * PERIOD
-            return Batch(planned, [Outcome(t, "not_run_overrun", "missed_cycle")
-                                    for t in self.targets],
-                         range(planned, self.next_ns, PERIOD), planned + CYCLE,
-                         collector_state="degraded")
+            report = Batch(planned, [Outcome(t, "not_run_overrun", "missed_cycle")
+                                     for t in self.targets],
+                           range(planned, self.next_ns, PERIOD), planned + CYCLE,
+                           collector_state="degraded")
+            if self.on_missed is not None:
+                report.storage = self.on_missed(report, min(now + STORE, self.next_ns + CYCLE))
+                self._last_finish_ns = max(self._last_finish_ns, self.now())
+            return report
 
         self.next_ns += PERIOD
         report = Batch(planned, [], range(0), planned + CYCLE)
-        local_deadline = planned + LOCAL
-        for target in self.local:
-            if self.now() >= local_deadline:
-                report.outcomes.append(self._skip(target, report))
-            else:
-                result, _ = self.source.read(target, local_deadline, 0)
-                report.outcomes.append(self._outcome(target, result))
-        if self.local and self.now() > local_deadline:
+        if pending:
             report.collector_state = "degraded"
-        self._external(report)
-        if self.external and not any(
-            o.target.scope.operation == "read_systemd" and o.attempt_ns is not None
-            for o in report.outcomes
-        ):
-            report.collector_state = "degraded"
+            report.outcomes.extend(
+                Outcome(t, "not_run_budget", "storage_recovery") for t in self.targets)
+        else:
+            local_deadline = planned + LOCAL
+            for target in self.local:
+                if self.now() >= local_deadline:
+                    report.outcomes.append(self._skip(target, report))
+                else:
+                    result, _ = self.source.read(target, local_deadline, 0)
+                    report.outcomes.append(self._outcome(target, result))
+            if self.local and self.now() > local_deadline:
+                report.collector_state = "degraded"
+            self._external(report)
+            if self.external and not any(
+                o.target.scope.operation == "read_systemd" and o.attempt_ns is not None
+                for o in report.outcomes
+            ):
+                report.collector_state = "degraded"
         if self.store is not None and self.now() < report.deadline_ns:
             deadline = min(report.deadline_ns, self.now() + STORE)
             try:
-                self.store(report, deadline)
+                status = self.store(report, deadline)
             except (OSError, TimeoutError):
                 report.storage = "mock_error"
             else:
-                report.storage = "mock_ok" if self.now() <= deadline else "mock_timeout"
-        if self.now() > report.deadline_ns or report.storage in ("mock_error", "mock_timeout"):
+                report.storage = status if status is not None else (
+                    "mock_ok" if self.now() <= deadline else "mock_timeout")
+        if self.now() > report.deadline_ns or report.storage in ("mock_error", "mock_timeout", "not_saved", "commit_unknown"):
             report.collector_state = "degraded"
         self._last_finish_ns = self.now()
         return report
