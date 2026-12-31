@@ -25,7 +25,7 @@ SUPPORTED = {
     *(f"OB-{i:02d}" for i in range(1, 10)), "TM-01", *(f"SC-{i:02d}" for i in range(1, 8)),
     "ACL-01", "ACL-02", "ACL-03", "ACL-07",
 }
-STORAGE_CASES = {"DB-02", "DB-03", "DB-04", "DB-05", "DB-06", "DB-08", "DB-10", "DB-12"}
+STORAGE_CASES = {"DB-02", "DB-03", "DB-04", "DB-05", "DB-06", "DB-08", "DB-09", "DB-10", "DB-12"}
 SUPPORTED.update(STORAGE_CASES)
 DEFERRED = {
     "TM": "events, recovery or runtime state", "SC": "collector scheduling and supervision",
@@ -209,6 +209,10 @@ def unanimous(items):
 
 
 def run(case, data):
+    if case == "DB-09":
+        from .test_cli import fixture_case
+        return fixture_case(data)
+
     if case in STORAGE_CASES:
         from .test_storage import fixture_case
         return fixture_case(case, data)
