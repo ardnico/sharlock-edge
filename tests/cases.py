@@ -22,7 +22,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 UNIT = "example-alpha.service"
 PROPS = b"LoadState=loaded\nActiveState=active\nSubState=running\n"
 SUPPORTED = {
-    *(f"OB-{i:02d}" for i in range(1, 10)), "TM-01", *(f"SC-{i:02d}" for i in range(1, 8)),
+    *(f"OB-{i:02d}" for i in range(1, 10)), "TM-01", "TM-07", *(f"SC-{i:02d}" for i in range(1, 8)),
     "ACL-01", "ACL-02", "ACL-03", "ACL-07",
 }
 STORAGE_CASES = {"DB-02", "DB-03", "DB-04", "DB-05", "DB-06", "DB-08", "DB-09", "DB-10", "DB-12"}
@@ -210,6 +210,9 @@ def unanimous(items):
 
 
 def run(case, data):
+    if case == "TM-07":
+        from .test_tm07 import fixture_case
+        return fixture_case(data)
     if case in JOURNAL_CASES:
         from .test_journal import fixture_case
         return fixture_case(case, data)

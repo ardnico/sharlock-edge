@@ -56,6 +56,7 @@ class Collection:
         if isinstance(source, AdapterInput) and writer.journal_subject is not None:
             source.journal_state = lambda subject: writer.journal if subject == writer.journal_subject else None
         targets = tuple(targets)
+        writer.track_recovery(tuple(target.key for target in targets))
         self.coverage = Coverage(targets)
         self.scheduler = Scheduler(targets, anchor, source, writer.now, store=self.store,
                                    on_missed=self.store, recovery_pending=self.recovery_pending,
@@ -75,7 +76,7 @@ class Collection:
         writer = self.writer
         start = writer.now()
         deadline = start + RECOVERY
-        if self.recovery_stop or writer.conflict:
+        if self.recovery_stop or writer.conflict or not self.recovery_pending():
             return start
         if self.awaiting_normal:
             self.recovery_stop = "recovery_repeated"
@@ -88,7 +89,15 @@ class Collection:
                 failure="storage_recovery", coverage=[], omitted=False), Budget(start+STATUS_RESERVE, writer.now))
         except (OSError, ValueError):
             pass
-        result = writer.recover(Budget(deadline, writer.now))
+        previous = dict(writer.recovery_points)
+        budget = Budget(deadline, writer.now)
+        result = writer.recover(budget)
+        if (result is None or result.persistence == "committed") and writer.now() < deadline:
+            result = writer.record_recovery(previous, budget)
+            if result and result.persistence == "commit_unknown" and writer.now() < deadline:
+                result = writer.recover(budget)
+                if result and result.persistence == "committed":
+                    result = writer.record_recovery(previous, budget)
         if writer.now() >= deadline:
             self.recovery_stop = "recovery_timeout"
         elif result and result.persistence != "committed":
