@@ -11,6 +11,7 @@ import sqlite3
 from time import monotonic_ns
 from uuid import uuid4
 
+from . import journal_store
 from .contract import identifier, integer, require, utc
 from .cycle import PERIOD
 from .normalize import service_state
@@ -80,6 +81,10 @@ class Entry:
     def outcome(cls, generation, run, seq, planned, last, outcome, boot):
         result = outcome.result
         record = result["records"][0] if result and result["records"] else {}
+        journal = outcome.target.scope.operation == "read_journal"
+        extra = dict(journal_sample=outcome.journal_sample) if journal else {}
+        if journal and outcome.time_quality is not None:
+            record = dict(time_quality=outcome.time_quality, observed_at=result["acquired_at"])
         state = "unknown"
         if record.get("payload_type") == "systemd" and record.get("time_quality") == "verified":
             state = service_state(result)
@@ -87,7 +92,9 @@ class Entry:
             planned=planned, last_planned=last, boot=boot, acquisition=outcome.acquisition,
             reason=outcome.reason, time_quality=record.get("time_quality"),
             acquisition_time_quality=outcome.time_quality, state=state,
-            result=result, observed_at=record.get("observed_at"),
+            result=result, observed_at=record.get("observed_at"), **extra,
+            **(dict(attempt_interval_ns=outcome.attempt_interval_ns,
+                    success_interval_ns=outcome.success_interval_ns) if journal else {}),
         )))
 
 
@@ -104,18 +111,24 @@ def check_points(con):
     if con.execute("""SELECT 1 FROM checkpoints c
         JOIN observations o ON (o.id=c.latest OR o.id=c.success)
         WHERE (o.source,o.target,o.scope) != (c.source,c.target,c.scope)
-           OR (o.id=c.success AND json_extract(o.body,'$.acquisition') IS NOT 'ok')
+           OR (o.id=c.success AND json_extract(o.body,'$.acquisition') IS NOT 'ok'
+               AND (json_extract(o.body,'$.result.quality') IS NOT 'partial'
+                    OR json_type(o.body,'$.result.journal_checkpoint') IS NOT 'object'))
         LIMIT 1""").fetchone() is not None:
         raise StorageError("checkpoint_subject")
+    if not journal_store.valid(con):
+        raise StorageError("journal_checkpoint_integrity")
 
 
 class Writer:
     """One dedicated state directory and one writer instance per DB."""
 
-    def __init__(self, path, *, boot, run=None, now=monotonic_ns, hook=None, create=True):
+    def __init__(self, path, *, boot, run=None, now=monotonic_ns, hook=None, create=True, journal_subject=None):
         self.path = Path(path).resolve()
         if self.path.exists() and self.path.stat().st_nlink != 1:
             raise StorageError("database_alias")
+        self.journal_subject = journal_subject
+        self.journal = None
         self.boot = boot
         self.run = run or uuid4().hex
         identifier(self.run)
@@ -195,6 +208,15 @@ class Writer:
             raise StorageError("generation_changed")
         budget.check()
         self.generation = generation
+        self.has_journal = journal_store.installed(con)
+        if self.journal_subject is not None:
+            if not self.has_journal:
+                if not self._space(2 * MAX_INPUT):
+                    raise StorageError("capacity")
+                journal_store.create(con, budget)
+                self.has_journal = True
+            self.journal = journal_store.read(con, self.journal_subject, generation)
+        budget.check()
         self.readable = True
         self.suspended = False
 
@@ -259,16 +281,29 @@ class Writer:
                 if not self._space(2*MAX_INPUT):
                     return Receipt("not_saved", "capacity")
                 self.con.execute("BEGIN IMMEDIATE")
+                journal = "journal_sample" in data
+                if journal and entry.subject != self.journal_subject:
+                    self.con.rollback()
+                    return Receipt("not_saved", "journal_scope")
+                if journal and result and not journal_store.prior_matches(self.journal, result):
+                    self.con.rollback()
+                    return Receipt("not_saved", "stale_checkpoint")
                 receipt = self._insert(entry, data, acquired)
                 if receipt is not None:
                     self.con.rollback()
                     return receipt
+                saved = self.journal
+                if journal:
+                    def event(kind, body, *, index=0):
+                        self._event(entry, kind, body, index=index)
+                    saved = journal_store.persist(self.con, entry, data, self.journal, event)
                 self.hook("before_commit", self.con)
                 budget.check()
                 self._limit(budget)
                 committing = True
                 self.con.commit()
                 self.hook("after_commit", self.con)
+                self.journal = saved
                 return Receipt("committed")
             except (sqlite3.Error, OSError) as error:
                 code = getattr(error, "sqlite_errorcode", None)
@@ -343,26 +378,33 @@ class Writer:
                 return Receipt("not_saved", "expired_replay")
         success = checkpoint[1] if checkpoint else None
         quality = data["time_quality"]
-        difference = self._difference(entry, data, success) if success and data["acquisition"] == "ok" else None
+        journal = "journal_sample" in data
+        difference = (self._difference(entry, data, success)
+                      if not journal and success and data["acquisition"] == "ok" else None)
         if difference and difference[0] == "discontinuity":
             quality = "discontinuous"
         # Use the writer's UTC only as the retention timestamp of missing/failed
         # attempts. It never supplies their observation or failure occurrence time.
         retention_at = acquired if quality == "verified" else None
-        if self.boot is not None and data["acquisition"] != "ok":
+        if self.boot is not None and (data["acquisition"] != "ok" or (journal and quality != "verified")):
             retention_at = utc_now()
         state = data["state"] if quality == "verified" else "unknown"
         self.con.execute("INSERT INTO observations VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                          (entry.id, *entry.subject, data["planned"], data["last_planned"],
                           acquired, int(quality == "verified"), retention_at, quality, state, entry.body))
         self.hook("after_observation", self.con)
-        if data["acquisition"] == "ok":
+        if journal:
+            if (data["result"] and data["result"]["quality"] in ("usable", "partial")
+                    and data["result"]["journal_checkpoint"] and quality == "verified"):
+                success = entry.id
+        elif data["acquisition"] == "ok":
             if difference:
                 self._event(entry, *difference)
             elif success is None:
                 self._event(entry, "gap", dict(bounds=[None, data["observed_at"]], cause="unknown"))
             success = entry.id
-        if data["acquisition"] != "ok":
+        if (data["acquisition"] != "ok" or (journal and quality is None)) and not (
+                journal and data["result"] and data["result"]["quality"] == "partial"):
             self._event(entry, "gap", dict(bounds=[None, None], cause=data["reason"],
                         planned_start=data["planned"], planned_end=data["last_planned"],
                         scheduled_count=1+(data["last_planned"]-data["planned"])//PERIOD))
@@ -393,9 +435,9 @@ class Writer:
             return "transition", dict(before=prior_state, after=current["state"], previous=prior_id)
         return None
 
-    def _event(self, entry, kind, body):
+    def _event(self, entry, kind, body, *, index=0):
         key = canonical([entry.generation, "observation", json.loads(entry.id),
-                         "collector", "1", kind, 0])
+                         "collector", "1", kind, index])
         self.con.execute("INSERT INTO events VALUES(?,?,?,?)",
                          (key, entry.id, kind, canonical(body)))
 
@@ -418,7 +460,9 @@ class Writer:
             if not self._space(2*MAX_INPUT):
                 return 0
             self.con.execute("BEGIN IMMEDIATE")
-            rows = self.con.execute("""SELECT id FROM observations o
+            journal_pin = ("AND NOT EXISTS (SELECT 1 FROM journal_progress WHERE anchor=o.id)"
+                           if self.has_journal else "")
+            rows = self.con.execute(f"""SELECT id FROM observations o
                 WHERE retention_at<?
                 AND (CASE WHEN json_extract(body,'$.boot')=?
                          AND json_extract(id,'$[0]')=?
@@ -428,6 +472,7 @@ class Writer:
                       THEN json_extract(body,'$.result.read_finished_mono_ns') BETWEEN 0 AND ?
                       ELSE o.rowid BETWEEN 1 AND ? END)
                 AND NOT EXISTS (SELECT 1 FROM checkpoints WHERE latest=o.id OR success=o.id)
+                {journal_pin}
                 ORDER BY retention_at,id LIMIT 128""",
                 (cutoff, self.boot, self.generation, clock_domain, mono_cutoff-1, witnessed)).fetchall()
             self.con.executemany("DELETE FROM observations WHERE id=?", rows)

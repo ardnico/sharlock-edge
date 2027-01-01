@@ -26,7 +26,8 @@ SUPPORTED = {
     "ACL-01", "ACL-02", "ACL-03", "ACL-07",
 }
 STORAGE_CASES = {"DB-02", "DB-03", "DB-04", "DB-05", "DB-06", "DB-08", "DB-09", "DB-10", "DB-12"}
-SUPPORTED.update(STORAGE_CASES)
+JOURNAL_CASES = {*(f"JR-{i:02d}" for i in range(1, 11)), "ACL-05", "SC-08", "DB-01", "DB-07", "DB-11"}
+SUPPORTED.update(STORAGE_CASES | JOURNAL_CASES)
 DEFERRED = {
     "TM": "events, recovery or runtime state", "SC": "collector scheduling and supervision",
     "JR": "journal", "DB": "storage", "PF": "performance evaluation",
@@ -209,6 +210,10 @@ def unanimous(items):
 
 
 def run(case, data):
+    if case in JOURNAL_CASES:
+        from .test_journal import fixture_case
+        return fixture_case(case, data)
+
     if case == "DB-09":
         from .test_cli import fixture_case
         return fixture_case(data)
@@ -285,7 +290,7 @@ def replay():
             try:
                 actual = run(name, case["input"])
                 expected = case["expect"]
-                if "all_variants" in expected:
+                if "all_variants" in expected and name != "JR-07":
                     expected = {"all_variants": [expected["all_variants"]] * len(case["input"]["variants"])}
                 entry.update(actual=actual, status="PASS" if compare(actual, expected) else "FAIL")
             except Exception as exc:

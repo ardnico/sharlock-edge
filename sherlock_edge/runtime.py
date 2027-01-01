@@ -58,7 +58,7 @@ def read(path, boot, now=monotonic_ns):
         for key in ("readable","writable"):
             require(obj[key] is None or type(obj[key]) is bool)
         require(obj["failure"] is None or isinstance(obj["failure"], str))
-        require(type(obj["coverage"]) is list and len(obj["coverage"]) <= 18)
+        require(type(obj["coverage"]) is list and len(obj["coverage"]) <= 19)
         require(type(obj["omitted"]) is bool)
         for row in obj["coverage"]:
             require(type(row) is dict and row.keys()=={"subject","missed","reason","persistence"})

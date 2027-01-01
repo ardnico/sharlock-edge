@@ -4,7 +4,8 @@ from pathlib import Path
 import sqlite3
 from time import monotonic_ns
 
-from .cycle import PERIOD, Scheduler, STORE
+from .coverage import Coverage
+from .cycle import AdapterInput, PERIOD, Scheduler, STORE
 from .runtime import publish
 from .storage import RECOVERY, Budget, Entry, Receipt, StorageError, Writer, utc_now
 
@@ -16,8 +17,16 @@ class Collection:
     def open(cls, db, status_path, *, boot, targets, anchor, source, now=monotonic_ns, create=False):
         if Path(db).resolve().parent == Path(status_path).resolve().parent:
             raise ValueError("runtime status needs a separate state directory")
+        targets = tuple(targets)
+        journals = [target for target in targets if target.scope.operation == "read_journal"]
+        if len(journals) > 1:
+            raise ValueError("one journal target")
+        if journals and (not isinstance(source, AdapterInput) or source.adapter.journal is None
+                         or source.boot_id != boot):
+            raise ValueError("journal requires trusted directory, units and current boot")
         try:
-            writer = Writer(db, boot=boot, now=now, create=create)
+            writer = Writer(db, boot=boot, now=now, create=create,
+                            journal_subject=journals[0].key if journals else None)
         except BlockingIOError:
             # Do not replace the live owner's status snapshot.
             raise
@@ -44,9 +53,19 @@ class Collection:
         self.anchor = anchor
         self.recovery_stop = None
         self.awaiting_normal = False
+        if isinstance(source, AdapterInput) and writer.journal_subject is not None:
+            source.journal_state = lambda subject: writer.journal if subject == writer.journal_subject else None
+        targets = tuple(targets)
+        self.coverage = Coverage(targets)
         self.scheduler = Scheduler(targets, anchor, source, writer.now, store=self.store,
                                    on_missed=self.store, recovery_pending=self.recovery_pending,
                                    recover=self.recover)
+
+    def step(self):
+        batch = self.scheduler.step()
+        if batch is not None:
+            self.coverage.update(batch)
+        return batch
 
     def recovery_pending(self):
         return self.writer.pending is not None or self.writer.suspended or self.writer.conflict
@@ -96,7 +115,10 @@ class Collection:
             receipt = (writer.save_current(entry, budget) if writer.now() < budget.deadline
                        else Receipt("not_saved", "deadline"))
             receipts.append(receipt)
-            missed = 0 if outcome.acquisition == "ok" and receipt.persistence == "committed" else count
+            journal = outcome.target.scope.operation == "read_journal"
+            valid = (outcome.success_ns is not None and outcome.time_quality == "verified"
+                     if journal else outcome.acquisition == "ok")
+            missed = 0 if valid and receipt.persistence == "committed" else count
             coverage.append(dict(subject=list(outcome.target.key), missed=missed,
                                  reason=receipt.reason or outcome.reason, persistence=receipt.persistence))
         reason = next((r.reason for r in receipts if r.persistence != "committed"), None)
@@ -114,8 +136,11 @@ class Collection:
                 self.awaiting_normal = False
             domains = {o.target.scope.clock_domain for o in batch.outcomes}
             if len(domains) != 1 or any(
-                o.acquisition == "ok" and (o.time_quality != "verified" or not o.result
-                    or o.result.get("clock_domain") != o.target.scope.clock_domain)
+                (o.result and any(row["time_quality"] == "discontinuous"
+                                  for row in o.result["records"]))
+                or (o.acquisition == "ok" and o.target.scope.operation != "read_journal"
+                    and (o.time_quality != "verified" or not o.result
+                         or o.result.get("clock_domain") != o.target.scope.clock_domain))
                 for o in batch.outcomes
             ):
                 writer.retention.reset("observation_clock")
