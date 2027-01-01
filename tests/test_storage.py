@@ -60,7 +60,7 @@ def fixture_case(name,data):
         if name=="DB-08":
             values=data["limits_mib"]
             unit=1024**2
-            assert list(values.values())==[128,256,32]
+            assert list(values.values())==[1024,3072,32]
             return dict(write_admitted=[capacity(v["next_db_mib"]*unit,v["state_after_mib"]*unit,
                  v["available_before_mib"]*unit,v["required_headroom_mib"]*unit) for v in data["variants"]],
                  unplanned_deletions=int(path.exists()))

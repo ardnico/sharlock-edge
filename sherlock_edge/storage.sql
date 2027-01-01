@@ -14,6 +14,7 @@ CREATE TABLE observations (
     body TEXT NOT NULL
 );
 CREATE INDEX retention ON observations(retention_at, id);
+CREATE INDEX lookup_subject_acquired ON observations(source,target,scope,acquired);
 CREATE TABLE checkpoints (
     source TEXT NOT NULL,
     target TEXT NOT NULL,

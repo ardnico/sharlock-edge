@@ -1,7 +1,7 @@
 """Offline backup verification and generation change. No active-file replacement."""
 
 from contextlib import closing
-from hashlib import sha256
+from hashlib import file_digest
 from pathlib import Path
 import os
 import sqlite3
@@ -9,6 +9,11 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from .storage import StorageError, check_points
+
+
+def _digest(path):
+    with path.open("rb") as source:
+        return file_digest(source, "sha256").hexdigest()
 
 
 def _verify(connection):
@@ -33,21 +38,19 @@ def backup(source, destination):
             read.backup(out)
     with closing(sqlite3.connect(destination.resolve().as_uri()+"?mode=ro", uri=True)) as out:
         generation, checkpoints = _verify(out)
-    with destination.open("rb") as copied:
-        digest = sha256(copied.read()).hexdigest()
-    return dict(sha256=digest, generation=generation, checkpoints=checkpoints)
+    return dict(sha256=_digest(destination), generation=generation, checkpoints=checkpoints)
 
 
 def prepare(archive, destination, manifest, *, approved):
     archive, destination = Path(archive), Path(destination)
     if not approved or destination.exists() or archive.resolve()==destination.resolve():
         raise StorageError("restore_not_approved")
-    if sha256(archive.read_bytes()).hexdigest() != manifest["sha256"]:
+    if _digest(archive) != manifest["sha256"]:
         raise StorageError("archive_digest")
     with TemporaryDirectory(prefix=".restore-", dir=destination.parent) as temp:
         candidate = Path(temp)/"candidate.sqlite3"
         actual = backup(archive, candidate)
-        if sha256(archive.read_bytes()).hexdigest() != manifest["sha256"]:
+        if _digest(archive) != manifest["sha256"]:
             raise StorageError("archive_changed")
         if actual["generation"] != manifest["generation"] or actual["checkpoints"] != manifest["checkpoints"]:
             raise StorageError("subject_checkpoint_mismatch")
