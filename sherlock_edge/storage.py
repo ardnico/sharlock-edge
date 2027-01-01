@@ -18,7 +18,9 @@ from .retention import RetentionClock
 
 MS = 1_000_000
 MIB = 1024**2
-MAX_DB, MAX_STATE, MIN_FREE = 128*MIB, 256*MIB, 32*MIB
+MAX_DB, MAX_STATE, MIN_FREE = 1024*MIB, 3072*MIB, 32*MIB
+HISTORY_INDEX = "lookup_subject_acquired"
+HISTORY_INDEX_DDL = f"CREATE INDEX {HISTORY_INDEX} ON observations(source,target,scope,acquired)"
 MAX_INPUT = 65536
 RECOVERY = 30_000*MS
 SCHEMA = Path(__file__).with_suffix(".sql")
@@ -87,6 +89,13 @@ class Entry:
             acquisition_time_quality=outcome.time_quality, state=state,
             result=result, observed_at=record.get("observed_at"),
         )))
+
+
+def check_history_index(con):
+    row = con.execute("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?",
+                      (HISTORY_INDEX,)).fetchone()
+    if row != (HISTORY_INDEX_DDL,):
+        raise StorageError("history_index_migration_required" if row is None else "history_index_mismatch")
 
 
 def check_points(con):
@@ -172,6 +181,7 @@ class Writer:
             con.commit()
         if con.execute("PRAGMA user_version").fetchone() != (1,):
             raise StorageError("schema_version")
+        check_history_index(con)
         if con.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
             raise StorageError("database_integrity")
         check_points(con)
@@ -190,8 +200,10 @@ class Writer:
 
     def _limit(self, budget):
         budget.check()
-        self.con.execute(f"PRAGMA busy_timeout={budget.remaining()}")
+        # Install this operation's deadline before executing any SQLite code.
         self.con.set_progress_handler(lambda: int(self.now() >= budget.deadline), 100)
+        self.con.execute(f"PRAGMA busy_timeout={budget.remaining()}")
+        budget.check()
 
     def _space(self, required):
         total = sum(p.stat().st_size for p in self.path.parent.iterdir() if p.is_file())

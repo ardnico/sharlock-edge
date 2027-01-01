@@ -185,32 +185,32 @@
       "level": "boundary",
       "input": {
         "limits_mib": {
-          "db": 128,
-          "state": 256,
+          "db": 1024,
+          "state": 3072,
           "minimum_free": 32
         },
         "variants": [
           {
-            "next_db_mib": 128,
-            "state_after_mib": 222,
+            "next_db_mib": 1024,
+            "state_after_mib": 3072,
             "available_before_mib": 40,
             "required_headroom_mib": 32
           },
           {
-            "next_db_mib": 129,
-            "state_after_mib": 222,
+            "next_db_mib": 1025,
+            "state_after_mib": 3072,
             "available_before_mib": 40,
             "required_headroom_mib": 32
           },
           {
-            "next_db_mib": 128,
-            "state_after_mib": 257,
+            "next_db_mib": 1024,
+            "state_after_mib": 3073,
             "available_before_mib": 40,
             "required_headroom_mib": 32
           },
           {
-            "next_db_mib": 128,
-            "state_after_mib": 222,
+            "next_db_mib": 1024,
+            "state_after_mib": 3072,
             "available_before_mib": 32,
             "required_headroom_mib": 40
           }
