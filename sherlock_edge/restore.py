@@ -8,6 +8,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from .journal_store import snapshot
 from .storage import StorageError, check_points
 
 
@@ -38,7 +39,11 @@ def backup(source, destination):
             read.backup(out)
     with closing(sqlite3.connect(destination.resolve().as_uri()+"?mode=ro", uri=True)) as out:
         generation, checkpoints = _verify(out)
-    return dict(sha256=_digest(destination), generation=generation, checkpoints=checkpoints)
+        journals = snapshot(out)
+    manifest = dict(sha256=_digest(destination), generation=generation, checkpoints=checkpoints)
+    if journals:
+        manifest["journal_checkpoints"] = journals
+    return manifest
 
 
 def prepare(archive, destination, manifest, *, approved):
@@ -54,6 +59,8 @@ def prepare(archive, destination, manifest, *, approved):
             raise StorageError("archive_changed")
         if actual["generation"] != manifest["generation"] or actual["checkpoints"] != manifest["checkpoints"]:
             raise StorageError("subject_checkpoint_mismatch")
+        if actual.get("journal_checkpoints", []) != manifest.get("journal_checkpoints", []):
+            raise StorageError("journal_cursor_mismatch")
         with closing(sqlite3.connect(candidate)) as con, con:
             generation = uuid4().hex
             con.execute("UPDATE metadata SET generation=? WHERE singleton=1", (generation,))

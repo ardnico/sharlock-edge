@@ -102,10 +102,14 @@ class LinuxReader:
                 data.extend(chunk)
 
     def _show(self, target, limit, deadline):
+        return self.command([*_SHOW, target], limit, deadline)
+
+    def command(self, argv, limit, deadline, stdin=subprocess.DEVNULL):
         require(self.ready())
+        _remaining(deadline)
         self.accumulated = 0
         child = subprocess.Popen(
-            [*_SHOW, target], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            argv, stdin=stdin, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, bufsize=0, env={"LC_ALL": "C"}, close_fds=True,
         )
         self.pending = child

@@ -4,7 +4,7 @@ from threading import Lock
 from time import monotonic_ns
 
 from .adapters import Adapter
-from .contract import Scope, encode, require
+from .contract import EXTERNAL_OPS, Scope, encode, require
 from .normalize import current_state
 
 SECOND = 1_000_000_000
@@ -41,6 +41,7 @@ class Outcome:
     success_ns: int | None = None
     time_quality: str | None = None
     result: dict | None = None
+    journal_sample: tuple[str, bool] | None = None
 
 
 @dataclass
@@ -62,6 +63,7 @@ class AdapterInput:
     def __init__(self, boot_id, adapter=None):
         self.boot_id = boot_id
         self.adapter = Adapter() if adapter is None else adapter
+        self.journal_state = None
 
     def ready(self):
         return self.adapter.reader.ready()
@@ -71,8 +73,16 @@ class AdapterInput:
         reader.reap_budget_ns = reap_budget
         reader.reap_spent_ns = 0
         remaining_ms = max(1, (deadline - monotonic_ns() + 999_999) // 1_000_000)
-        req = target.scope.request(target.name, self.boot_id, deadline, remaining_ms)
-        return self.adapter.read(target.scope, encode(req)), reader.reap_spent_ns
+        saved = None
+        if target.scope.operation == "read_journal" and self.journal_state is not None:
+            saved = self.journal_state(target.key)
+        req = target.scope.request(target.name, self.boot_id, deadline, remaining_ms,
+                                   saved["id"] if saved else None)
+        if target.scope.operation == "read_journal":
+            result = self.adapter.read(target.scope, encode(req), saved=saved)
+        else:
+            result = self.adapter.read(target.scope, encode(req))
+        return result, reader.reap_spent_ns
 
 
 class Scheduler:
@@ -80,9 +90,10 @@ class Scheduler:
                  on_missed=None, recovery_pending=None, recover=None):
         require(recover is None or (recovery_pending is not None and store is not None))
         self.targets = tuple(targets)
-        self.local = tuple(t for t in self.targets if t.scope.operation != "read_systemd")
-        self.external = tuple(t for t in self.targets if t.scope.operation == "read_systemd")
-        require(len(self.external) <= 16)
+        self.local = tuple(t for t in self.targets if t.scope.operation not in EXTERNAL_OPS)
+        self.external = tuple(t for t in self.targets if t.scope.operation in EXTERNAL_OPS)
+        require(sum(t.scope.operation == "read_systemd" for t in self.external) <= 16)
+        require(sum(t.scope.operation == "read_journal" for t in self.external) <= 1)
         require(len({t.key for t in self.targets}) == len(self.targets))
         require(len({t.scope.operation for t in self.local}) == len(self.local))
         self.next_ns = start_ns
@@ -161,7 +172,7 @@ class Scheduler:
                 report.collector_state = "degraded"
             self._external(report)
             if self.external and not any(
-                o.target.scope.operation == "read_systemd" and o.attempt_ns is not None
+                o.target.scope.operation in EXTERNAL_OPS and o.attempt_ns is not None
                 for o in report.outcomes
             ):
                 report.collector_state = "degraded"
@@ -206,9 +217,18 @@ class Scheduler:
             report.reap_ns += cleanup
             report.external_ns += spent - cleanup
             record = self._outcome(target, result)
+            if target.scope.operation == "read_journal":
+                record.journal_sample = getattr(getattr(self.source, "adapter", None), "journal_sample", None)
+                if record.reason in ("journal_stalled", "anchor_lost") or record.acquisition in (
+                        "permission_denied", "disabled", "invalid_input"):
+                    report.collector_state = "degraded"
             report.outcomes.append(record)
             if report.reap_ns > REAP or report.external_ns > EXTERNAL:
                 report.collector_state = "degraded"
+            if (record.attempt_ns is None and target.scope.operation == "read_journal"
+                    and record.acquisition in ("permission_denied", "disabled", "invalid_input")):
+                self.cursor = (self.cursor + 1) % count
+                continue
             if record.attempt_ns is None:
                 # Report this target once and leave it at the head for next cycle.
                 index += 1
@@ -247,9 +267,18 @@ class Scheduler:
             if previous is not None:
                 record.attempt_interval_ns = start - previous
             self.attempts[target.key] = start
-        if result["acquisition"] != "ok":
+        if target.scope.operation == "read_journal":
+            # Event timestamps may predate the poll. They never replace
+            # monotonic polling evidence or imply a current unit state.
+            if result["quality"] not in ("usable", "partial") or not result["journal_checkpoint"]:
+                return record
+            row = {"time_quality": "verified", "observed_at": result["acquired_at"]}
+            if any(r["time_quality"] != "verified" for r in result["records"]):
+                row["time_quality"] = "discontinuous"
+        elif result["acquisition"] == "ok":
+            row = result["records"][0]
+        else:
             return record
-        row = result["records"][0]
         record.time_quality = row["time_quality"]
         end = result["read_finished_mono_ns"]
         previous = self.successes.get(target.key)

@@ -1,10 +1,12 @@
-"""Strict v1 wire format for the three direct reads in EVENT-SCHEMA §6."""
+"""Strict v1 wire format for direct and journal reads in EVENT-SCHEMA §6."""
 
 from dataclasses import dataclass
 from datetime import datetime
 import json
 import re
 from uuid import uuid4
+
+from .journal_helper import HEX, UNIT, cursor_valid
 
 
 MAX_INT = 2**63 - 1
@@ -13,8 +15,10 @@ ATTRIBUTES = {
     "read_cpu": ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal"),
     "read_mem": ("MemTotal", "MemAvailable"),
     "read_systemd": ("LoadState", "ActiveState", "SubState"),
+    "read_journal": ("cursor", "boot_id", "observed_at", "unit", "priority", "message_id"),
 }
-PAYLOAD_TYPES = {"read_cpu": "cpu", "read_mem": "memory", "read_systemd": "systemd"}
+PAYLOAD_TYPES = {"read_cpu": "cpu", "read_mem": "memory", "read_systemd": "systemd",
+                 "read_journal": "journal"}
 IDENTITY = ("request_id", "source_id", "target_id", "scope_revision")
 REQUEST_KEYS = {
     *IDENTITY, "schema_version", "kind", "operation", "read_scope", "clock_domain",
@@ -27,6 +31,7 @@ RESULT_KEYS = {
 }
 NOT_STARTED = {"not_run_budget", "not_run_overrun", "disabled", "unsupported_version"}
 ERRORS = {"read_error", "permission_denied", "timeout", "output_limit", "invalid_input"}
+EXTERNAL_OPS = {"read_systemd", "read_journal"}
 STATE_FIELDS = ("load_state", "active_state", "sub_state")
 
 
@@ -125,16 +130,16 @@ class Scope:
         if self.operation != "read_systemd":
             require(len(self.targets) <= 1)
 
-    def request(self, target, boot_id, deadline_mono_ns, remaining_ms):
+    def request(self, target, boot_id, deadline_mono_ns, remaining_ms, checkpoint_id=None):
         data = dict(
             schema_version=1, kind="adapter_request", request_id=uuid4().hex,
             source_id=self.source_id, target_id=target, scope_revision=self.revision,
             operation=self.operation,
             clock_domain=self.clock_domain if deadline_mono_ns is not None else None,
             read_scope=dict(attributes=list(ATTRIBUTES[self.operation]),
-                            boot_id=boot_id, checkpoint_id=None),
+                            boot_id=boot_id, checkpoint_id=checkpoint_id),
             deadline_mono_ns=deadline_mono_ns, remaining_ms=remaining_ms,
-            max_output_bytes=MAX_BYTES, max_records=1,
+            max_output_bytes=MAX_BYTES, max_records=32 if self.operation == "read_journal" else 1,
         )
         validate_request(self, data)
         return data
@@ -159,7 +164,14 @@ def validate_request(scope, req):
         raise Rejected("permission_denied")
     read = req["read_scope"]
     fields(read, {"attributes", "boot_id", "checkpoint_id"})
-    require(read["checkpoint_id"] is None)
+    journal = scope.operation == "read_journal"
+    if journal:
+        if read["boot_id"] is not None:
+            require(isinstance(read["boot_id"], str) and HEX.fullmatch(read["boot_id"].replace("-", "")))
+        if read["checkpoint_id"] is not None:
+            identifier(read["checkpoint_id"])
+    else:
+        require(read["checkpoint_id"] is None)
     if read["boot_id"] is not None:
         identifier(read["boot_id"])
     attrs = read["attributes"]
@@ -172,7 +184,7 @@ def validate_request(scope, req):
         integer(req["deadline_mono_ns"])
     integer(req["remaining_ms"], 1)
     integer(req["max_output_bytes"], 1, MAX_BYTES)
-    integer(req["max_records"], 1)
+    integer(req["max_records"], 1, 32 if journal else MAX_INT)
 
 
 def validate_payload(kind, data):
@@ -186,6 +198,14 @@ def validate_payload(kind, data):
     elif kind == "memory":
         fields(data, {"total_bytes", "available_bytes"})
         require(integer(data["available_bytes"]) <= integer(data["total_bytes"], 1))
+    elif kind == "journal":
+        fields(data, {"cursor", "boot_id", "unit", "priority", "message_id"})
+        require(cursor_valid(data["cursor"]))
+        require(isinstance(data["boot_id"], str) and HEX.fullmatch(data["boot_id"].replace("-", "")))
+        require(isinstance(data["unit"], str) and UNIT.fullmatch(data["unit"]))
+        integer(data["priority"], 0, 7)
+        message_id = data["message_id"]
+        require(message_id is None or (isinstance(message_id, str) and HEX.fullmatch(message_id)))
     else:
         require(kind == "systemd")
         fields(data, STATE_FIELDS)
@@ -194,7 +214,7 @@ def validate_payload(kind, data):
 
 
 def read_budget_ns(req):
-    cap_ms = 3000 if req["operation"] == "read_systemd" else 1000
+    cap_ms = 3000 if req["operation"] in EXTERNAL_OPS else 1000
     return min(cap_ms, req["remaining_ms"]) * 1_000_000
 
 
@@ -202,7 +222,6 @@ def validate_result(scope, req, result):
     validate_request(scope, req)
     _header(result, RESULT_KEYS, "adapter_result")
     require(all(req[k] == result[k] for k in IDENTITY))
-    require(result["journal_checkpoint"] is None)
     rows, status = result["records"], result["acquisition"]
     require(type(rows) is list and len(rows) <= req["max_records"])
     require(isinstance(status, str) and status in NOT_STARTED | ERRORS | {"ok"})
@@ -218,6 +237,10 @@ def validate_result(scope, req, result):
             require(status in {"timeout", "read_error", "output_limit"})
         else:
             integer(end, start)
+    if scope.operation == "read_journal":
+        validate_journal_result(req, result)
+        return
+    require(result["journal_checkpoint"] is None)
     if status != "ok":
         require(not rows and result["quality"] == "unknown" and result["reason_code"] == status)
         return
@@ -226,7 +249,11 @@ def validate_result(scope, req, result):
     if req["deadline_mono_ns"] is not None:
         require(start < req["deadline_mono_ns"] and end <= req["deadline_mono_ns"])
     require(result["quality"] == "usable" and result["reason_code"] is None and len(rows) == 1)
-    row = rows[0]
+    validate_row(scope, req, result, rows[0])
+    require(len(encode(result)) <= req["max_output_bytes"])
+
+
+def validate_row(scope, req, result, row):
     fields(row, {"payload_type", "observed_at", "time_quality", "payload"})
     require(row["payload_type"] == PAYLOAD_TYPES[scope.operation])
     require(row["time_quality"] in ("verified", "unknown", "discontinuous"))
@@ -239,4 +266,47 @@ def validate_result(scope, req, result):
     if row["time_quality"] == "verified":
         require(row["observed_at"] <= result["acquired_at"])
     validate_payload(row["payload_type"], row["payload"])
+
+
+def validate_journal_result(req, result):
+    status, quality, reason = (result[k] for k in ("acquisition", "quality", "reason_code"))
+    checkpoint, rows = result["journal_checkpoint"], result["records"]
+    if status == "ok":
+        require(reason is None and quality in ("usable", "baseline_required"))
+        if quality == "baseline_required":
+            require(not rows and type(checkpoint) is dict and checkpoint.get("continuity") == "gap")
+    elif status == "output_limit" and quality == "partial":
+        require(reason == status and rows and checkpoint is not None)
+    else:
+        expected = {"read_error": {"read_error", "anchor_lost"},
+                    "output_limit": {"output_limit", "journal_stalled"},
+                    "invalid_input": {"invalid_input", "journal_stalled"},
+                    "disabled": {"disabled", "journal_stalled"}}
+        require(not rows and checkpoint is None and quality == "unknown"
+                and reason in expected.get(status, {status}))
+        return
+    start, end = result["read_started_mono_ns"], result["read_finished_mono_ns"]
+    require(end is not None and end - start <= read_budget_ns(req))
+    if req["deadline_mono_ns"] is not None:
+        require(start < req["deadline_mono_ns"] and end <= req["deadline_mono_ns"])
+    if checkpoint is not None:
+        fields(checkpoint, {"stream_id", "prior_checkpoint_id", "candidate_cursor", "continuity"})
+        identifier(checkpoint["stream_id"])
+        require(checkpoint["prior_checkpoint_id"] == req["read_scope"]["checkpoint_id"])
+        require(cursor_valid(checkpoint["candidate_cursor"]))
+        require(checkpoint["continuity"] in ("continuous", "gap"))
+    require(not rows or checkpoint is not None)
+    for row in rows:
+        validate_row_for_journal(req, result, row)
     require(len(encode(result)) <= req["max_output_bytes"])
+
+
+def validate_row_for_journal(req, result, row):
+    fields(row, {"payload_type", "observed_at", "time_quality", "payload"})
+    require(row["payload_type"] == "journal")
+    utc(row["observed_at"])
+    require(row["time_quality"] in ("verified", "discontinuous", "unknown"))
+    if row["time_quality"] == "verified":
+        require(row["observed_at"] <= result["acquired_at"])
+    validate_payload("journal", row["payload"])
+    require(row["payload"]["boot_id"] == req["read_scope"]["boot_id"])

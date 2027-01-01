@@ -91,7 +91,7 @@ def latest(con, subject, tick, boot, domain, freshness, health, generation, wall
                     state = "stale"
                 elif covered and recent["id"] == success["id"]:
                     state = success["observed_state"]
-        if result["records"][0]["payload_type"] == "cpu":
+        if result["records"] and result["records"][0]["payload_type"] == "cpu":
             prior = con.execute(f"""SELECT {SELECT} FROM observations o WHERE {SUBJECT}
                         AND o.planned=?
                         AND json_extract(o.id,'$[0]')=? AND json_extract(o.id,'$[1]')=?
@@ -267,7 +267,7 @@ def configure(args):
         require(path.is_absolute())
         paths.append(path)
     args.db, args.status_file = paths
-    require(type(data["targets"]) is list and 1 <= len(data["targets"]) <= 18)
+    require(type(data["targets"]) is list and 1 <= len(data["targets"]) <= 19)
     targets = {}
     for target in data["targets"]:
         fields(target, ("source", "target", "scope", "clock_domain", "freshness_ms"))
