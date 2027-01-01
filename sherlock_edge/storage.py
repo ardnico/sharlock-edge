@@ -11,7 +11,7 @@ import sqlite3
 from time import monotonic_ns
 from uuid import uuid4
 
-from . import journal_store
+from . import journal_store, recovery_store
 from .contract import identifier, integer, require, utc
 from .cycle import PERIOD
 from .normalize import service_state
@@ -138,6 +138,7 @@ class Writer:
         self.hook = hook or (lambda stage, con: None)
         self.retention = RetentionClock()
         self.pending = None
+        self.recovery_points = {}
         self.suspended = False
         self.conflict = False
         self.readable = None
@@ -208,6 +209,12 @@ class Writer:
             raise StorageError("generation_changed")
         budget.check()
         self.generation = generation
+        if not recovery_store.installed(con):
+            if not self._space(2 * MAX_INPUT):
+                raise StorageError("capacity")
+            con.executescript("BEGIN IMMEDIATE;\n" + recovery_store.SCHEMA)
+            budget.check()
+            con.commit()
         self.has_journal = journal_store.installed(con)
         if self.journal_subject is not None:
             if not self.has_journal:
@@ -236,6 +243,66 @@ class Writer:
         row = self.con.execute("SELECT body FROM observations WHERE id=?", (key,)).fetchone()
         return row[0] if row else None
 
+    def _match(self, entry):
+        if isinstance(entry, recovery_store.RecoveryBatch):
+            return entry.match(self.con)
+        existing = self._lookup(entry.id)
+        if existing is None:
+            return "absent"
+        return "same" if existing == entry.body else "conflict"
+
+    def _point(self, subject, journal):
+        if journal:
+            if self.journal and self.journal["current_restore"]:
+                return self.journal["id"]
+            return None
+        row = self.con.execute(
+            "SELECT success FROM checkpoints WHERE (source,target,scope)=(?,?,?)", subject
+        ).fetchone()
+        return row[0] if row and row[0] and json.loads(row[0])[0] == self.generation else None
+
+    def track_recovery(self, subjects):
+        if self.con is None:
+            self.recovery_points = dict.fromkeys(subjects)
+        else:
+            self._limit(Budget(self.now() + RECOVERY, self.now))
+            self.recovery_points = self._points(subjects)
+
+    def _points(self, subjects):
+        return {subject: self._point(subject, subject == self.journal_subject) for subject in subjects}
+
+    def record_recovery(self, previous, budget):
+        """Use pre-failure receipts and post-reconciliation points, never gap rows."""
+        if self.pending is not None or self.suspended or self.conflict:
+            return Receipt("not_saved", "recovery_required")
+        try:
+            self._limit(budget)
+            points = self._points(self.recovery_points)
+            confirmed_at, confirmed_tick = utc_now(), self.now()
+            markers = []
+            for subject, old in previous.items():
+                new = points[subject]
+                following = new if new != old else None
+                if old is None and following is None:
+                    continue
+                earlier = (recovery_store.open_marker(self.con, self.generation, subject, old)
+                           if old and following else None)
+                marker = recovery_store.Marker(self.generation, subject, old, following,
+                    confirmed_at, confirmed_tick, self.run, self.boot, earlier[0] if earlier else None)
+                if not recovery_store.known(self.con, marker):
+                    markers.append(marker)
+            budget.check()
+        except (OSError, sqlite3.Error):
+            return Receipt("not_saved", "recovery_required")
+        if not markers:
+            self.recovery_points.update(points)
+            return None
+        entry = recovery_store.RecoveryBatch(self.generation, self.run, tuple(markers))
+        result = self._save(entry, budget, current=True)
+        if result.persistence == "committed":
+            self.recovery_points.update(points)
+        return result
+
     def _collision(self):
         self.conflict = True
         return Receipt("not_saved", "conflict")
@@ -255,55 +322,78 @@ class Writer:
         return self._save(entry, budget, current=_current)
 
     def _save(self, entry, budget, *, current):
-        if entry.generation != self.generation or len(entry.body.encode("utf-8")) > MAX_INPUT:
+        recovery = isinstance(entry, recovery_store.RecoveryBatch)
+        if entry.generation != self.generation:
             return Receipt("not_saved", "invalid_entry")
-        for part in entry.subject:
-            identifier(part)
-        integer(entry.seq)
-        data = json.loads(entry.body)
-        integer(data["planned"])
-        integer(data["last_planned"], data["planned"])
-        result = data["result"]
-        acquired = result["acquired_at"] if result else None
-        if acquired is not None:
-            utc(acquired)
+        if recovery:
+            if (not 1 <= len(entry.markers) <= 19 or
+                    any(marker.generation != entry.generation or marker.run != entry.run
+                        for marker in entry.markers) or
+                    sum(len(marker.body.encode("utf-8")) for marker in entry.markers) > MAX_INPUT):
+                return Receipt("not_saved", "invalid_entry")
+        else:
+            if len(entry.body.encode("utf-8")) > MAX_INPUT:
+                return Receipt("not_saved", "invalid_entry")
+            for part in entry.subject:
+                identifier(part)
+            integer(entry.seq)
+            data = json.loads(entry.body)
+            integer(data["planned"])
+            integer(data["last_planned"], data["planned"])
+            result = data["result"]
+            acquired = result["acquired_at"] if result else None
+            if acquired is not None:
+                utc(acquired)
         while True:
             committing = False
             try:
                 self._limit(budget)
-                existing = self._lookup(entry.id)
-                if existing is not None:
-                    if existing != entry.body:
-                        return self._collision()
+                match = self._match(entry)
+                if match == "conflict":
+                    return self._collision()
+                if match == "partial":
+                    return Receipt("not_saved", "expired_replay") if not current else self._collision()
+                if match == "same":
                     return Receipt("committed", duplicate=True)
                 if not current or entry.run != self.run:
                     return Receipt("not_saved", "expired_replay")
                 if not self._space(2*MAX_INPUT):
                     return Receipt("not_saved", "capacity")
                 self.con.execute("BEGIN IMMEDIATE")
-                journal = "journal_sample" in data
-                if journal and entry.subject != self.journal_subject:
-                    self.con.rollback()
-                    return Receipt("not_saved", "journal_scope")
-                if journal and result and not journal_store.prior_matches(self.journal, result):
-                    self.con.rollback()
-                    return Receipt("not_saved", "stale_checkpoint")
-                receipt = self._insert(entry, data, acquired)
-                if receipt is not None:
-                    self.con.rollback()
-                    return receipt
                 saved = self.journal
-                if journal:
-                    def event(kind, body, *, index=0):
-                        self._event(entry, kind, body, index=index)
-                    saved = journal_store.persist(self.con, entry, data, self.journal, event)
-                self.hook("before_commit", self.con)
+                point = None
+                if recovery:
+                    entry.insert(self.con)
+                else:
+                    journal = "journal_sample" in data
+                    if journal and entry.subject != self.journal_subject:
+                        self.con.rollback()
+                        return Receipt("not_saved", "journal_scope")
+                    if journal and result and not journal_store.prior_matches(self.journal, result):
+                        self.con.rollback()
+                        return Receipt("not_saved", "stale_checkpoint")
+                    receipt, success = self._insert(entry, data, acquired)
+                    if receipt is not None:
+                        self.con.rollback()
+                        return receipt
+                    if journal:
+                        def event(kind, body, *, index=0):
+                            self._event(entry, kind, body, index=index)
+                        saved = journal_store.persist(self.con, entry, data, self.journal, event)
+                    if entry.subject in self.recovery_points:
+                        point = saved["id"] if journal and saved and saved["current_restore"] else None
+                        if not journal and success and json.loads(success)[0] == entry.generation:
+                            point = success
+                        self._refine_recovery(entry, point)
+                self.hook("before_recovery_commit" if recovery else "before_commit", self.con)
                 budget.check()
                 self._limit(budget)
                 committing = True
                 self.con.commit()
-                self.hook("after_commit", self.con)
+                self.hook("after_recovery_commit" if recovery else "after_commit", self.con)
                 self.journal = saved
+                if not recovery and entry.subject in self.recovery_points:
+                    self.recovery_points[entry.subject] = point
                 return Receipt("committed")
             except (sqlite3.Error, OSError) as error:
                 code = getattr(error, "sqlite_errorcode", None)
@@ -349,21 +439,34 @@ class Writer:
             entry = self.pending
             if entry is None:
                 return None
-            existing = self._lookup(entry.id)
+            match = self._match(entry)
             budget.check()
         except (sqlite3.Error, OSError, StorageError, ValueError):
             self._disconnect()
             self.readable = False
             self.suspended = True
             return Receipt("commit_unknown" if self.pending else "not_saved", "recovery_required")
-        if existing is not None:
+        if match != "absent":
             self.pending = None
-            return Receipt("committed", duplicate=True) if existing == entry.body else self._collision()
+            if match != "same":
+                return self._collision()
+            return Receipt("committed", duplicate=True)
         if not budget.retry or budget.remaining() == 0:
             return Receipt("commit_unknown", "retry_deferred")
         budget.retry = False
         self.pending = None
         return self._save(entry, budget, current=True)
+
+    def _refine_recovery(self, entry, point):
+        previous = self.recovery_points[entry.subject]
+        if not previous or not point or point == previous:
+            return
+        earlier = recovery_store.open_marker(self.con, entry.generation, entry.subject, previous)
+        if earlier:
+            marker = recovery_store.Marker(entry.generation, entry.subject, previous, point,
+                utc_now(), self.now(), self.run, self.boot, earlier[0])
+            if not recovery_store.known(self.con, marker):
+                marker.insert(self.con)
 
     def _insert(self, entry, data, acquired):
         checkpoint = self.con.execute(
@@ -375,7 +478,7 @@ class Writer:
             if latest[:2] == [entry.generation, entry.run] and (
                 latest[2] >= entry.seq or last_body["last_planned"] >= data["planned"]
             ):
-                return Receipt("not_saved", "expired_replay")
+                return Receipt("not_saved", "expired_replay"), None
         success = checkpoint[1] if checkpoint else None
         quality = data["time_quality"]
         journal = "journal_sample" in data
@@ -411,7 +514,7 @@ class Writer:
         self.con.execute("""INSERT INTO checkpoints VALUES(?,?,?,?,?)
             ON CONFLICT(source,target,scope) DO UPDATE SET latest=excluded.latest,success=excluded.success""",
                          (*entry.subject, entry.id, success))
-        return None
+        return None, success
 
     def _difference(self, entry, current, prior_id):
         encoded, prior_state = self.con.execute(
@@ -451,17 +554,21 @@ class Writer:
             # Under the single writer, the newest row is always pinned as
             # latest. No VACUUM or external writes while this connection lives.
             high, = self.con.execute("SELECT coalesce(max(rowid),0) FROM observations").fetchone()
-            bounds = self.retention.bounds(self.boot, clock_domain, current_utc, now, high)
+            recovery_high, = self.con.execute(
+                "SELECT coalesce(max(serial),0) FROM recovery_events").fetchone()
+            bounds = self.retention.bounds(self.boot, clock_domain, current_utc, now, (high, recovery_high))
             if bounds is None:
                 return 0
             # Other boots/domains, restored generations and failures need a
             # full witnessed window for this row, not just an old collector.
             cutoff, mono_cutoff, witnessed = bounds
+            observed_through, recovery_through = witnessed or (0, 0)
             if not self._space(2*MAX_INPUT):
                 return 0
             self.con.execute("BEGIN IMMEDIATE")
             journal_pin = ("AND NOT EXISTS (SELECT 1 FROM journal_progress WHERE anchor=o.id)"
                            if self.has_journal else "")
+            removed_recovery = recovery_store.retain(self.con, cutoff, recovery_through)
             rows = self.con.execute(f"""SELECT id FROM observations o
                 WHERE retention_at<?
                 AND (CASE WHEN json_extract(body,'$.boot')=?
@@ -473,13 +580,14 @@ class Writer:
                       ELSE o.rowid BETWEEN 1 AND ? END)
                 AND NOT EXISTS (SELECT 1 FROM checkpoints WHERE latest=o.id OR success=o.id)
                 {journal_pin}
-                ORDER BY retention_at,id LIMIT 128""",
-                (cutoff, self.boot, self.generation, clock_domain, mono_cutoff-1, witnessed)).fetchall()
+                ORDER BY retention_at,id LIMIT ?""",
+                (cutoff, self.boot, self.generation, clock_domain, mono_cutoff-1,
+                 observed_through, 128-removed_recovery)).fetchall()
             self.con.executemany("DELETE FROM observations WHERE id=?", rows)
             local.check()
             self._limit(local)
             self.con.commit()
-            return len(rows)
+            return len(rows) + removed_recovery
         except (sqlite3.Error, OSError):
             self.retention.reset("interrupted")
             if not self._rollback():

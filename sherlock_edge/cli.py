@@ -11,6 +11,7 @@ import stat
 import sys
 from time import monotonic_ns
 
+from . import recovery_store
 from .contract import decode, fields, identifier, integer, require, utc
 from .normalize import cpu_delta
 from .runtime import read as read_runtime
@@ -152,7 +153,28 @@ def query(args, health, boot, *, now=monotonic_ns, wall=utc_now, connect=sqlite3
                     def convert(row):
                         key, kind, body, *obs = row
                         return dict(id=json.loads(key), kind=kind, body=json.loads(body),
-                                    observation=row_view(obs))
+                                    observation=row_view(obs) if obs[0] is not None else None)
+
+                    if args.command == "events" and recovery_store.installed(con):
+                        query_text = f"""SELECT id,kind,body,oid,quality,state,acquired,observation_body
+                            FROM (
+                                SELECT e.id,e.kind,e.body,o.id AS oid,o.time_quality AS quality,
+                                    o.observed_state AS state,o.acquired,o.body AS observation_body,
+                                    o.acquired AS reported_at,o.rowid AS row_order
+                                FROM observations o JOIN events e ON e.observation=o.id
+                                WHERE {SUBJECT} AND o.acquired>=? AND o.acquired<?
+                                UNION ALL
+                                SELECT r.id,'storage_recovered',r.body,NULL,NULL,NULL,NULL,NULL,
+                                    r.confirmed_at,r.serial
+                                FROM recovery_events r
+                                WHERE (r.source,r.target,r.scope)=(?,?,?)
+                                    AND r.confirmed_at>=? AND r.confirmed_at<?
+                            )
+                            ORDER BY reported_at DESC,row_order DESC,id LIMIT ?"""
+                        args_range = (*subject, args.start, args.end)
+                        parameters = (*args_range, *args_range, args.limit+1)
+                    elif args.command == "events":
+                        parameters = (*subject, args.start, args.end, args.limit+1)
                 else:
                     query_text = f"""SELECT {SELECT} FROM observations o
                         WHERE {SUBJECT} AND o.acquired>=? AND o.acquired<? {order} LIMIT ?"""
@@ -164,7 +186,7 @@ def query(args, health, boot, *, now=monotonic_ns, wall=utc_now, connect=sqlite3
                         AND json_extract(o.id,'$[1]')=? AND o.planned<? AND o.last_planned>=?
                         ORDER BY o.planned DESC,o.rowid DESC,e.id LIMIT ?"""
                     parameters = (*subject, args.run, args.end_ns, args.start_ns, args.limit+1)
-                else:
+                elif args.command != "events":
                     parameters = (*subject, args.start, args.end, args.limit+1)
                 rows = []
                 used = 0
@@ -184,6 +206,8 @@ def query(args, health, boot, *, now=monotonic_ns, wall=utc_now, connect=sqlite3
                 value = dict(rows=rows, truncated=truncated,
                              time_basis="planned_mono_ns" if args.command == "unplaced" else "acquired_at",
                              excludes_missing_acquisition_time=args.command != "unplaced")
+                if args.command == "events" and any(row["observation"] is None for row in rows):
+                    value["recovery_time_basis"] = "confirmed_at"
             guard()
         guard()
         return dict(status="ok", restore_generation=generation, **value)
