@@ -5,9 +5,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
+import stat
 from time import monotonic_ns
 from uuid import uuid4
 
@@ -24,6 +26,10 @@ HISTORY_INDEX = "lookup_subject_acquired"
 HISTORY_INDEX_DDL = f"CREATE INDEX {HISTORY_INDEX} ON observations(source,target,scope,acquired)"
 MAX_INPUT = 65536
 RECOVERY = 30_000*MS
+PREFETCH_MIN = 128*MIB
+PREFETCH_CHUNK = 2*MIB
+PREFETCH_MAX_TIME = 14_000*MS
+PREFETCH_CHECK_RESERVE = 12_000*MS
 SCHEMA = Path(__file__).with_suffix(".sql")
 
 
@@ -120,6 +126,33 @@ def check_points(con):
         raise StorageError("journal_checkpoint_integrity")
 
 
+def prefetch_existing(path, budget):
+    """Read ahead sequentially within the same startup or recovery deadline."""
+    stop = min(budget.now() + PREFETCH_MAX_TIME, budget.deadline - PREFETCH_CHECK_RESERVE)
+    if budget.now() >= stop:
+        return
+    try:
+        if path.stat().st_size < PREFETCH_MIN:
+            return
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb", buffering=0) as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or not PREFETCH_MIN <= info.st_size <= MAX_DB:
+                return
+            os.posix_fadvise(source.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
+            buffer = memoryview(bytearray(PREFETCH_CHUNK))
+            left = info.st_size
+            while left and budget.now() < stop:
+                count = source.readinto(buffer[:min(left, len(buffer))])
+                if not count:
+                    break
+                left -= count
+    except OSError:
+        # The SQLite checks remain authoritative even when read-ahead fails.
+        pass
+    budget.check()
+
+
 class Writer:
     """One dedicated state directory and one writer instance per DB."""
 
@@ -159,8 +192,10 @@ class Writer:
         self.close()
 
     def close(self):
-        self._disconnect()
-        self.lock.close()
+        try:
+            self._disconnect()
+        finally:
+            self.lock.close()
 
     def _disconnect(self):
         con = getattr(self, "con", None)
@@ -196,6 +231,8 @@ class Writer:
         if con.execute("PRAGMA user_version").fetchone() != (1,):
             raise StorageError("schema_version")
         check_history_index(con)
+        if not fresh:
+            prefetch_existing(self.path, budget)
         if con.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
             raise StorageError("database_integrity")
         check_points(con)
